@@ -17,7 +17,3 @@ A small full-stack agent that ingests 8 messy documents about 3 EU/UK supplement
 
 - **Decisions:** [ADR summary](docs/adr/summary.md) · [ADR-001 — architecture](docs/adr/001-product-intelligence-agent.md) · [ADR-002 — golden-question evals in CI](docs/adr/002-golden-question-evals-in-ci.md)
 - **Architecture:** [C4 model](docs/architecture/README.md) (Structurizr DSL, single source of truth for diagrams)
-
-## Status
-
-Design phase — ADRs and C4 model only; implementation not started.
