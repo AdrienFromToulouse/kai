@@ -40,7 +40,11 @@ ATTRIBUTE_ALIASES: dict[str, str] = {
     "price_usd": "price",
     "eu_uk_price": "price",
     "serving": "serving_size",
-    "servings": "serving_size",
+    # "Servings: 30" is how many doses the pack holds, not how much a dose is.
+    # Folding it into serving_size made doc 02's 30 contradict doc 01's
+    # "2 capsules per day" -- a conflict between two sources that agree.
+    "servings": "servings_per_pack",
+    "servings_per_container": "servings_per_pack",
 }
 
 

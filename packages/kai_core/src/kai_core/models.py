@@ -100,6 +100,7 @@ class RunStats(BaseModel):
     vectors: int = 0
     facts_extracted: int = 0
     facts_rejected: int = 0
+    claims_rejected: int = 0
     flags: int = 0
 
 

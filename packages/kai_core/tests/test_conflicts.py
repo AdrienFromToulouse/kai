@@ -143,6 +143,21 @@ def test_missing_eu_uk_price_is_a_gap_corroborated_by_every_source():
     assert flags_for(facts, FlagType.conflict) == []
 
 
+def test_servings_per_pack_is_not_confused_with_serving_size():
+    """Doc 01 says "Serving size: 2 capsules per day"; doc 02 says "Servings: 30".
+
+    They describe different quantities and the sources agree, but folding
+    "servings" into serving_size compared 2 against 30 and reported a conflict
+    on every run.
+    """
+    facts = [
+        fact("ritual-essential-for-women", "serving_size", "2 capsules per day", "01_official.md"),
+        fact("ritual-essential-for-women", "servings", "30", "02_amazon_uk.txt"),
+    ]
+
+    assert flags_for(facts, FlagType.conflict) == []
+
+
 def test_a_us_price_does_not_answer_the_missing_eu_uk_price():
     """The real doc 01: "$39.00 USD" and "EU / UK price: not published", one line apart.
 

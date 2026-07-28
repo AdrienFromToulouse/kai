@@ -7,7 +7,7 @@ the model invented is exactly the failure this system exists to prevent.
 """
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 import boto3
 from pydantic import BaseModel, Field, ValidationError
@@ -51,12 +51,14 @@ class DocumentExtraction(BaseModel):
 
 
 class RejectedRow(BaseModel):
+    kind: Literal["fact", "claim"]
     reason: str
     payload: dict[str, Any]
 
 
 ATTRIBUTE_VOCABULARY = [
     "serving_size",
+    "servings_per_pack",
     "pack_size",
     "directions",
     "suitable_for_vegans",
@@ -86,6 +88,10 @@ Rules that cannot be broken:
   capsule"/"pro Kapsel", per_serving when the document defines a serving (e.g.
   "per 2-capsule serving"), per_day for daily doses, per_pack for pack totals,
   and unspecified when the document does not say.
+- Keep three pack quantities apart, they are different facts: `serving_size` is
+  how much is taken at once ("2 capsules per day"), `servings_per_pack` is how
+  many doses the pack holds ("Servings: 30"), and `pack_size` is the total count
+  ("60 capsules"). A listing often states all three and they must not be merged.
 - In `claims`, list only HEALTH AND NUTRITION CLAIMS: statements that the product
   or one of its nutrients does something to the body or to health ("supports
   normal energy metabolism", "boosts your immune system", "contributes to normal
@@ -195,16 +201,25 @@ def extract_document(
             }
         ],
         toolConfig=_tool_config(),
+        # Extraction is a reading task, not a creative one: the same corpus must
+        # yield the same facts every run. Sampling made the count swing between
+        # 31 and 55 facts, which silently dropped seeded conflicts (the MoleQlar
+        # B12 pair among them) from one ingest to the next.
+        inferenceConfig=config.DETERMINISTIC,
     )
 
     payload = _tool_input(response)
     if payload is None:
-        return [], [], [RejectedRow(reason="model returned no tool call", payload={})]
+        return [], [], [RejectedRow(kind="fact", reason="model returned no tool call", payload={})]
 
     try:
         extraction = DocumentExtraction.model_validate(payload)
     except ValidationError as error:
-        return [], [], [RejectedRow(reason=f"schema violation: {error}", payload=payload)]
+        return (
+            [],
+            [],
+            [RejectedRow(kind="fact", reason=f"schema violation: {error}", payload=payload)],
+        )
 
     facts: list[Fact] = []
     rejected: list[RejectedRow] = []
@@ -214,6 +229,7 @@ def extract_document(
         if line_range is None:
             rejected.append(
                 RejectedRow(
+                    kind="fact",
                     reason="snippet is not a verbatim substring of the source",
                     payload=row.model_dump(),
                 )
@@ -221,7 +237,9 @@ def extract_document(
             continue
         product = row.product if row.product in PRODUCTS else meta.product
         if not product:
-            rejected.append(RejectedRow(reason="no resolvable product", payload=row.model_dump()))
+            rejected.append(
+                RejectedRow(kind="fact", reason="no resolvable product", payload=row.model_dump())
+            )
             continue
         facts.append(
             Fact(
@@ -240,7 +258,7 @@ def extract_document(
 
     claims = [claim for claim in extraction.claims if claim.snippet in raw_text]
     rejected.extend(
-        RejectedRow(reason="claim snippet not verbatim", payload=claim.model_dump())
+        RejectedRow(kind="claim", reason="claim snippet not verbatim", payload=claim.model_dump())
         for claim in extraction.claims
         if claim.snippet not in raw_text
     )

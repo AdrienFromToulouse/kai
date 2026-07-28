@@ -20,3 +20,9 @@ EMBED_MODEL_ID = os.getenv("EMBED_MODEL_ID", "amazon.titan-embed-text-v2:0")
 EMBED_DIMENSIONS = 1024
 DISTANCE_METRIC = "cosine"
 TOP_K = 5
+
+#: Inference settings for the pipeline's reading tasks -- extraction and the
+#: compliance judgement. Both must give the same answer for the same corpus, so
+#: they are run without sampling. The chat agent is deliberately not covered:
+#: conversation is the one place variation is wanted.
+DETERMINISTIC = {"temperature": 0.0}

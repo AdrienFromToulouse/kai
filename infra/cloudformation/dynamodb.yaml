@@ -2,10 +2,8 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: >
   kai intelligence table (ADR-001) — precomputed facts, flags and ingest runs.
 
-  Single table, keys pk/sk:
-    fact  PRODUCT#{product}  FACT#{attribute}#{source_file}
-    flag  FLAGS              {product|-}#{flag_type}#{attribute}
-    run   RUN#{run_id}       META
+  Single table, keys pk/sk. Item shapes and key construction live in
+  packages/kai_core/src/kai_core/store.py — see fact_keys / flag_keys.
 
   No secondary index: the three product slugs are fixed by the corpus, so
   listing every fact is three Query calls and every flag is one.

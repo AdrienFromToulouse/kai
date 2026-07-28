@@ -196,6 +196,8 @@ def _judge_with_model(
                 ],
                 "toolChoice": {"tool": {"name": JUDGE_TOOL}},
             },
+            # The same claim must get the same verdict on every run.
+            inferenceConfig=config.DETERMINISTIC,
         )
     except Exception as error:  # noqa: BLE001 - degrade to "unknown", never crash ingest
         return ComplianceResult(

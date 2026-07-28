@@ -148,6 +148,8 @@ def test_claims_are_returned_for_compliance_checking():
 
     assert [claim.claim_text for claim in claims] == ["supports women's health"]
     assert any("claim snippet not verbatim" in row.reason for row in rejected)
+    # Tagged so the run report does not present a discarded claim as a lost fact.
+    assert [row.kind for row in rejected] == ["claim"]
 
 
 def test_schema_violation_is_reported_not_raised():

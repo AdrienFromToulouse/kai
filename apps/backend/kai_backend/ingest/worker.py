@@ -4,6 +4,7 @@ Runs to completion in one invocation. The API returns before this starts, so the
 pipeline is free to take minutes; progress is reported through the run row.
 """
 
+import json
 import logging
 from typing import Any
 
@@ -106,9 +107,19 @@ def run_ingest(
             facts.extend(extracted)
             claims.extend((source_file, claim) for claim in doc_claims)
             stats.facts_extracted += len(extracted)
-            stats.facts_rejected += len(rejected)
+            # Facts and claims fail the verbatim gate for different reasons and
+            # mean different things, so they are counted apart -- a rejected
+            # claim costs a compliance check, a rejected fact costs a table row.
+            stats.facts_rejected += sum(1 for row in rejected if row.kind == "fact")
+            stats.claims_rejected += sum(1 for row in rejected if row.kind == "claim")
             for row in rejected:
-                log.warning("rejected extraction row from %s: %s", source_file, row.reason)
+                log.warning(
+                    "rejected %s from %s: %s | %s",
+                    row.kind,
+                    source_file,
+                    row.reason,
+                    json.dumps(row.payload)[:400],
+                )
 
         store.update_run(run_id, step="checking claim compliance", table_resource=table)
         register_text = documents.get(CLAIMS_REGISTER_FILE, "")

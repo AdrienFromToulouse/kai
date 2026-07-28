@@ -42,6 +42,31 @@ def test_full_pipeline_builds_the_knowledge_base_and_succeeds(table, fake_s3):
     assert len(vectors_client.indexes) == 1
 
 
+def test_a_discarded_claim_is_not_reported_as_a_lost_fact(table, fake_s3):
+    """The two counters answer different questions.
+
+    A rejected claim costs a compliance check; a rejected fact costs a table
+    row. Summing both into facts_rejected made ten thrown-away claims look like
+    ten facts the pipeline had failed to extract.
+    """
+    bedrock = bedrock_returning(
+        [],
+        claims=[
+            {
+                "product": "wellwoman-original",
+                "claim_text": "invented",
+                "snippet": "no document contains this sentence",
+            }
+        ],
+    )
+
+    run(table, fake_s3, bedrock)
+
+    stats = store.get_run("run-1", table_resource=table).stats
+    assert stats.facts_rejected == 0
+    assert stats.claims_rejected > 0
+
+
 def test_every_stored_vector_carries_a_verbatim_snippet(table, fake_s3, corpus_objects):
     """Verbatim against the document's source text: raw bytes, HTML flattened.
 
