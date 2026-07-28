@@ -5,6 +5,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { productLabel, type Fact, type Flag, type FlagsResponse, type ProductsResponse } from '@/lib/types';
 import { FlagBadge } from './flag-badge';
 import { IngestButton } from './ingest-button';
+import { IngestSummary } from './ingest-summary';
+import { useIngestRun } from './use-ingest-run';
 
 export function IntelligencePanel() {
   const [facts, setFacts] = useState<Fact[]>([]);
@@ -37,6 +39,8 @@ export function IntelligencePanel() {
 
   useEffect(() => { void load(); }, [load]);
 
+  const ingest = useIngestRun({ onComplete: () => void load() });
+
   return (
     <section className="flex min-h-0 flex-col gap-4">
       <div className="flex flex-col overflow-hidden rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)]">
@@ -45,8 +49,12 @@ export function IntelligencePanel() {
             Intelligence table
             <span className="ml-2 font-normal text-[var(--color-muted)]">{facts.length} facts</span>
           </h2>
-          <IngestButton onComplete={() => void load()} />
+          <IngestButton running={ingest.running} starting={ingest.starting} onStart={() => void ingest.start()} />
         </header>
+
+        {/* Its own row: inside the header, expanding the dropped-evidence list
+            grew the flex row and items-center shifted the title and button. */}
+        <IngestSummary run={ingest.run} error={ingest.error} />
 
         <div className="max-h-[26rem] overflow-auto">
           {error ? (
@@ -121,7 +129,12 @@ function FactTable({ facts }: { facts: Fact[] }) {
                   </span>
                 )}
               </td>
-              <td className="px-2 py-2 font-mono text-[11px] text-[var(--color-muted)]">
+              {/* break-all, not break-words: a source filename is one long
+                  unbreakable token, and overflow-wrap does not reduce a cell's
+                  min-content width, so the table demanded 1081px inside an
+                  836px column and pushed the whole page into a horizontal
+                  scroll. word-break does shrink it. */}
+              <td className="px-2 py-2 font-mono text-[11px] break-all min-w-[13rem] text-[var(--color-muted)]">
                 {fact.source_file}
                 {fact.line_range && `:${fact.line_range}`}
               </td>
