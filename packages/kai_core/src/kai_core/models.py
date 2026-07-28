@@ -103,6 +103,10 @@ class RunStats(BaseModel):
     facts_rejected: int = 0
     claims_rejected: int = 0
     flags: int = 0
+    #: Documents that produced no fact at all. A count of rejected rows cannot
+    #: say this: a document losing every fact reads the same as a document that
+    #: had none to give, which is how the whole of doc 07 went missing unnoticed.
+    documents_without_facts: list[str] = Field(default_factory=list)
 
 
 class Rejection(BaseModel):

@@ -80,6 +80,8 @@ export interface IngestRun {
     facts_rejected: number;
     claims_rejected: number;
     flags: number;
+    /** Documents that produced no fact at all — the pipeline lost them. */
+    documents_without_facts?: string[];
   };
   rejections?: Rejection[];
 }

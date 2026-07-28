@@ -25,4 +25,9 @@ TOP_K = 5
 #: compliance judgement. Both must give the same answer for the same corpus, so
 #: they are run without sampling. The chat agent is deliberately not covered:
 #: conversation is the one place variation is wanted.
-DETERMINISTIC = {"temperature": 0.0}
+#:
+#: ``maxTokens`` is set explicitly because the default is the model's, not ours:
+#: a fact-dense document can run past it, and a tool call cut off mid-JSON does
+#: not come back as a usable toolUse block -- the whole document is then lost.
+#: The compliance judgement is short and never approaches the ceiling.
+DETERMINISTIC = {"temperature": 0.0, "maxTokens": 8192}

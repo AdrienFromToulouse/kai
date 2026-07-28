@@ -1,9 +1,12 @@
 """Structured fact extraction with a verbatim-evidence gate.
 
 Nova is asked to fill a strict schema through a forced tool call. Every row must
-quote a snippet that appears character-for-character in the source document;
-rows that fail that check are discarded rather than repaired, because a snippet
-the model invented is exactly the failure this system exists to prevent.
+quote a snippet whose words appear, spelled exactly as the source spells them, in
+the source document; rows that fail that check are discarded rather than
+repaired, because a snippet the model invented is exactly the failure this system
+exists to prevent. Line wrapping is the one thing forgiven -- see
+``chunking.locate_snippet`` -- and the snippet stored is the source's text, not
+the model's copy of it.
 """
 
 import json
@@ -13,7 +16,7 @@ import boto3
 from pydantic import BaseModel, Field, ValidationError
 
 from . import config
-from .chunking import line_range_for
+from .chunking import locate_snippet
 from .corpus import PRODUCTS, meta_for
 from .models import Basis, Fact
 
@@ -80,6 +83,11 @@ Rules that cannot be broken:
 - Every fact must include a `snippet` copied CHARACTER-FOR-CHARACTER from the
   document, including any spelling or OCR errors (write "Vitam1n" if the document
   says "Vitam1n"). Never clean up, translate or paraphrase a snippet.
+- Each line you are shown is prefixed `L###|`. That prefix numbers the line, it
+  is not part of the document: never copy it into a snippet.
+- A snippet may span several lines. When a sentence is wrapped, quote the whole
+  sentence -- the words must be exact, but the line breaks and the indentation
+  that continues a wrapped line do not have to be reproduced.
 - Never state a value the document does not contain.
 - Record explicit absences as facts too: if the text says a price is "not
   published", that is a fact with that value.
@@ -107,6 +115,12 @@ Prefer these attribute names when they fit: {attributes}
 """
 
 
+_RETRY_NUDGE = (
+    f"You did not call the tool. Call `{TOOL_NAME}` now with the facts and claims "
+    "found in the document above. Do not answer in prose."
+)
+
+
 def _tool_config() -> dict[str, Any]:
     return {
         "tools": [
@@ -126,8 +140,35 @@ def _numbered(raw_text: str) -> str:
     return "\n".join(f"L{i:03d}|{line}" for i, line in enumerate(raw_text.splitlines(), 1))
 
 
+def _converse(runtime: Any, messages: list[dict[str, Any]]) -> dict[str, Any]:
+    return dict(
+        runtime.converse(
+            modelId=config.MODEL_ID,
+            system=[
+                {
+                    "text": _SYSTEM_PROMPT.format(
+                        products=", ".join(PRODUCTS),
+                        attributes=", ".join(ATTRIBUTE_VOCABULARY),
+                    )
+                }
+            ],
+            messages=messages,
+            toolConfig=_tool_config(),
+            # Extraction is a reading task, not a creative one: the same corpus
+            # must yield the same facts every run. Sampling made the count swing
+            # between 31 and 55 facts, which silently dropped seeded conflicts
+            # (the MoleQlar B12 pair among them) from one ingest to the next.
+            inferenceConfig=config.DETERMINISTIC,
+        )
+    )
+
+
+def _content(response: dict[str, Any]) -> list[dict[str, Any]]:
+    return list(response.get("output", {}).get("message", {}).get("content", []))
+
+
 def _tool_input(response: dict[str, Any]) -> dict[str, Any] | None:
-    for block in response.get("output", {}).get("message", {}).get("content", []):
+    for block in _content(response):
         tool_use = block.get("toolUse")
         if tool_use and tool_use.get("name") == TOOL_NAME:
             payload = tool_use.get("input")
@@ -135,6 +176,28 @@ def _tool_input(response: dict[str, Any]) -> dict[str, Any] | None:
                 return dict(json.loads(payload))
             return dict(payload or {})
     return None
+
+
+def _answered_in_text(response: dict[str, Any]) -> str:
+    """Whatever the model said instead of calling the tool."""
+    return " ".join(
+        block["text"].strip()
+        for block in _content(response)
+        if isinstance(block.get("text"), str) and block["text"].strip()
+    )
+
+
+def _no_tool_call(response: dict[str, Any]) -> dict[str, Any]:
+    """What a response that carries no tool call can tell us about why.
+
+    A bare "no tool call" says nothing about why a whole document was lost, so
+    the stop reason is kept -- ``max_tokens`` there means the tool call was
+    truncated rather than refused -- along with whatever the model said instead.
+    """
+    return {
+        "stopReason": str(response.get("stopReason") or "unknown"),
+        "text": _answered_in_text(response)[:500],
+    }
 
 
 def map_line_range(line_range: str, line_map: list[int] | None) -> str:
@@ -171,46 +234,62 @@ def extract_document(
     carries each flattened line back to its line in the original file.
 
     Returns accepted facts (with computed line ranges), the claims to send to the
-    compliance checker, and the rows rejected for failing the verbatim check.
+    compliance checker, and the rejected rows -- usually one per row that failed
+    the verbatim check, but a single row standing for the whole document when the
+    model never called the recording tool.
     """
     runtime = client or bedrock_runtime()
     meta = meta_for(source_file)
 
-    response = runtime.converse(
-        modelId=config.MODEL_ID,
-        system=[
-            {
-                "text": _SYSTEM_PROMPT.format(
-                    products=", ".join(PRODUCTS),
-                    attributes=", ".join(ATTRIBUTE_VOCABULARY),
-                )
-            }
-        ],
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "text": (
-                            f"Document: {source_file}\n"
-                            f"Known product: {meta.product or 'not product-specific'}\n\n"
-                            f"{_numbered(raw_text)}"
-                        )
-                    }
-                ],
-            }
-        ],
-        toolConfig=_tool_config(),
-        # Extraction is a reading task, not a creative one: the same corpus must
-        # yield the same facts every run. Sampling made the count swing between
-        # 31 and 55 facts, which silently dropped seeded conflicts (the MoleQlar
-        # B12 pair among them) from one ingest to the next.
-        inferenceConfig=config.DETERMINISTIC,
-    )
+    messages: list[dict[str, Any]] = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "text": (
+                        f"Document: {source_file}\n"
+                        f"Known product: {meta.product or 'not product-specific'}\n\n"
+                        f"{_numbered(raw_text)}"
+                    )
+                }
+            ],
+        }
+    ]
 
+    response = _converse(runtime, messages)
     payload = _tool_input(response)
+
     if payload is None:
-        return [], [], [RejectedRow(kind="fact", reason="model returned no tool call", payload={})]
+        # A document that produces no tool call produces no facts at all, so it
+        # is worth one more turn. Resending the same request would not help --
+        # extraction runs at temperature 0, so it would return the same
+        # response -- the conversation has to move on for the answer to change.
+        first_attempt = _no_tool_call(response)
+        messages = [
+            *messages,
+            {"role": "assistant", "content": [{"text": first_attempt["text"] or "(no answer)"}]},
+            {"role": "user", "content": [{"text": _RETRY_NUDGE}]},
+        ]
+        response = _converse(runtime, messages)
+        payload = _tool_input(response)
+
+        if payload is None:
+            detail = _no_tool_call(response)
+            return (
+                [],
+                [],
+                [
+                    RejectedRow(
+                        kind="fact",
+                        reason=(
+                            "model returned no tool call, even after a retry "
+                            f"(stopReason={detail['stopReason']}) -- no facts or claims "
+                            "were extracted from this document"
+                        ),
+                        payload={**detail, "first_attempt": first_attempt},
+                    )
+                ],
+            )
 
     try:
         extraction = DocumentExtraction.model_validate(payload)
@@ -225,8 +304,8 @@ def extract_document(
     rejected: list[RejectedRow] = []
 
     for row in extraction.facts:
-        line_range = line_range_for(raw_text, row.snippet)
-        if line_range is None:
+        match = locate_snippet(raw_text, row.snippet)
+        if match is None:
             rejected.append(
                 RejectedRow(
                     kind="fact",
@@ -250,17 +329,24 @@ def extract_document(
                 basis=row.basis,
                 source_file=source_file,
                 doc_type=meta.doc_type,
-                snippet=row.snippet,
-                line_range=map_line_range(line_range, line_map),
+                # The source's own text, not the model's retyping of it, so a
+                # citation is verbatim by construction rather than by diligence.
+                snippet=match.text,
+                line_range=map_line_range(match.line_range, line_map),
                 confidence=row.confidence,
             )
         )
 
-    claims = [claim for claim in extraction.claims if claim.snippet in raw_text]
-    rejected.extend(
-        RejectedRow(kind="claim", reason="claim snippet not verbatim", payload=claim.model_dump())
-        for claim in extraction.claims
-        if claim.snippet not in raw_text
-    )
+    claims: list[ExtractedClaim] = []
+    for claim in extraction.claims:
+        match = locate_snippet(raw_text, claim.snippet)
+        if match is None:
+            rejected.append(
+                RejectedRow(
+                    kind="claim", reason="claim snippet not verbatim", payload=claim.model_dump()
+                )
+            )
+            continue
+        claims.append(claim.model_copy(update={"snippet": match.text}))
 
     return facts, claims, rejected

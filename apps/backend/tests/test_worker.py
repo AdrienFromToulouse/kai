@@ -95,6 +95,38 @@ def test_a_discarded_claim_is_not_reported_as_a_lost_fact(table, fake_s3):
     assert stats.claims_rejected > 0
 
 
+def test_a_document_that_yields_no_facts_is_named_on_the_run(table, fake_s3):
+    """A count of dropped rows cannot say a whole source was lost.
+
+    Doc 07 is hard-wrapped, so the verbatim gate rejected every sentence the
+    model quoted from it and the document contributed nothing -- indistinguishable
+    from a document that had nothing to say, which is why nobody noticed.
+    """
+    bedrock = bedrock_returning(
+        [
+            {
+                "product": "wellwoman-original",
+                "attribute": "pack_size",
+                "value": "30",
+                "basis": "per_pack",
+                # Only the H&B listing says this, so every other document ends
+                # the run with no facts to its name.
+                "snippet": "Pack size: 30 Capsules",
+                "confidence": 0.9,
+            }
+        ]
+    )
+
+    run(table, fake_s3, bedrock)
+
+    stats = store.get_run("run-1", table_resource=table).stats
+    assert stats.facts_extracted == 1
+    # Seven documents, minus the claims register, which is never mined for facts.
+    assert len(stats.documents_without_facts) == 6
+    assert "07_supplement_comparison_review_UNDATED.txt" in stats.documents_without_facts
+    assert "04_wellwoman_holland_and_barrett_listing.html" not in stats.documents_without_facts
+
+
 def test_every_stored_vector_carries_a_verbatim_snippet(table, fake_s3, corpus_objects):
     """Verbatim against the document's source text: raw bytes, HTML flattened.
 

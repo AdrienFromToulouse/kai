@@ -5,6 +5,7 @@ snippet retrieved later can be traced back to exact lines of the source file.
 """
 
 import re
+from typing import NamedTuple
 
 from .corpus import meta_for
 from .models import Chunk
@@ -110,11 +111,50 @@ def chunk_document(source_file: str, raw_text: str) -> list[Chunk]:
     ]
 
 
-def line_range_for(raw_text: str, snippet: str) -> str | None:
-    """Locate a verbatim snippet and return its 1-based inclusive line range."""
+class SnippetMatch(NamedTuple):
+    """Where a quoted snippet sits in the source, and what the source says there."""
+
+    #: 1-based inclusive line range, e.g. ``"10-11"``.
+    line_range: str
+    #: The source's own text for the matched span -- not the caller's snippet.
+    text: str
+
+
+def locate_snippet(raw_text: str, snippet: str) -> SnippetMatch | None:
+    """Locate a quoted snippet in the source, tolerating only its line wrapping.
+
+    Every word must appear in order, spelled exactly as the source spells it:
+    "Vitamin B12" never matches a source reading "Vitam1n B12", so a model that
+    repairs OCR damage or converts a unit is still rejected. Only the whitespace
+    between words is flexible, because a snippet that spans a hard-wrapped line
+    cannot be quoted contiguously -- the source has a newline and an indent where
+    the sentence has a space, and the numbered view the model reads has a line
+    gutter there too. Holding that against the model discards real evidence: the
+    whole of doc 07 is wrapped, so it lost every fact it stated.
+
+    Returns the source's text for the span, so callers store what the document
+    says rather than how the model retyped it.
+    """
     offset = raw_text.find(snippet)
-    if offset < 0:
+    if offset >= 0:
+        return _match(raw_text, offset, offset + len(snippet))
+
+    words = snippet.split()
+    if not words:
         return None
-    start_line = raw_text.count("\n", 0, offset) + 1
-    end_line = start_line + snippet.count("\n")
-    return f"{start_line}-{end_line}"
+    flexible = re.search(r"\s+".join(re.escape(word) for word in words), raw_text)
+    if flexible is None:
+        return None
+    return _match(raw_text, flexible.start(), flexible.end())
+
+
+def _match(raw_text: str, start: int, end: int) -> SnippetMatch:
+    start_line = raw_text.count("\n", 0, start) + 1
+    end_line = start_line + raw_text.count("\n", start, end)
+    return SnippetMatch(line_range=f"{start_line}-{end_line}", text=raw_text[start:end])
+
+
+def line_range_for(raw_text: str, snippet: str) -> str | None:
+    """The 1-based inclusive line range a snippet occupies, or None if it is absent."""
+    match = locate_snippet(raw_text, snippet)
+    return match.line_range if match else None

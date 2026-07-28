@@ -122,6 +122,13 @@ def run_ingest(
             # claim costs a compliance check, a rejected fact costs a table row.
             stats.facts_rejected += sum(1 for row in rejected if row.kind == "fact")
             stats.claims_rejected += sum(1 for row in rejected if row.kind == "claim")
+            if not extracted:
+                # Every corpus document states something about a product, so one
+                # contributing nothing means the pipeline lost it rather than
+                # that it was empty -- a distinction the counts above cannot
+                # draw, which is how the whole of doc 07 went missing unnoticed.
+                stats.documents_without_facts.append(source_file)
+                log.warning("no facts extracted from %s", source_file)
             for row in rejected:
                 rejections.append(_rejection(source_file, row))
                 log.warning(
