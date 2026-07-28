@@ -94,6 +94,18 @@ function log now carries the diagnosis — an `[api-proxy]` line naming the targ
 URL, the upstream status, the signing region and which access key was used
 (`AKIA…` is a long-lived user key, `ASIA…` a temporary one).
 
+**A signature mismatch on `/api/chat` while `/api/products` works is path
+encoding, not credentials.** Only the AgentCore URL carries percent-encoded
+characters — the runtime ARN sits in its path — and SigV4 requires the canonical
+URI to be encoded a second time for every service except S3. An API Gateway path
+has nothing to escape, so it signs identically either way and stays healthy while
+chat fails. `lib/sigv4.ts` therefore leaves `uriEscapePath` at its default;
+setting it to `false` produces exactly this 403.
+
+`aws bedrock-agentcore invoke-agent-runtime` is the control that separates our
+signing from the runtime: if the CLI answers and the browser does not, the fault
+is in the signing.
+
 **A bare 500 with no Lambda invocation means caller-credentials invocation.**
 SAM defaults `Auth.InvokeRole` to `CALLER_CREDENTIALS`, which makes API Gateway
 invoke the function *as the caller*, so every client would need

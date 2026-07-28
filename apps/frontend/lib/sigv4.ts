@@ -32,12 +32,17 @@ export async function signedFetch(request: SignedRequest): Promise<Response> {
     region,
     credentials: credentials(),
     sha256: Sha256,
-    // The AgentCore path embeds a URL-encoded runtime ARN (arn%3Aaws%3A...).
-    // With the default, the signer would percent-encode those escapes again and
-    // sign a path that does not match the one on the wire, producing
-    // SignatureDoesNotMatch. API Gateway paths contain nothing to escape, so
-    // this is safe for both services.
-    uriEscapePath: false,
+    // uriEscapePath stays at its default of true. SigV4 requires the canonical
+    // URI to be the path encoded a *second* time for every service except S3,
+    // so the AgentCore path -- which already carries a percent-encoded runtime
+    // ARN (arn%3Aaws%3A...) -- must be double-encoded when signing even though
+    // the wire path is not. The canonical string is meant to differ from the
+    // wire; AWS double-encodes when computing the signature it expects.
+    //
+    // Setting this to false looks correct when you see an encoded path and is
+    // the reason chat returned SignatureDoesNotMatch while the API kept
+    // working: an API Gateway path has nothing to escape, so single and double
+    // encoding are identical there and it hid the bug.
   });
 
   const signed = await signer.sign(

@@ -74,6 +74,19 @@ export async function POST(request: Request): Promise<Response> {
   return createUIMessageStreamResponse({ stream });
 }
 
+/**
+ * Include the cause chain. undici reports every transport failure as the
+ * useless "fetch failed" and puts the real reason -- DNS, TLS, a rejected
+ * header, a timeout -- in `cause`.
+ */
 function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  if (!(error instanceof Error)) return String(error);
+  const parts = [error.message];
+  let cause = error.cause;
+  while (cause instanceof Error) {
+    const code = (cause as { code?: string }).code;
+    parts.push(`${cause.message}${code ? ` (${code})` : ''}`);
+    cause = cause.cause;
+  }
+  return parts.join(' <- ');
 }
