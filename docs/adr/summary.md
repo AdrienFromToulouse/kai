@@ -14,7 +14,7 @@ kai is a **product-intelligence agent**: a fixed corpus of messy product documen
 
 | ADR | Decision | Status |
 |-----|----------|--------|
-| [001](001-product-intelligence-agent.md) | Product-Intelligence Agent on Strands + AgentCore + S3 Vectors (Nova 2 Lite, FastAPI on Lambda, Next.js + AI SDK on Vercel) | Proposed |
+| [001](001-product-intelligence-agent.md) | Product-Intelligence Agent on Strands + AgentCore + S3 Vectors (Nova 2 Lite, FastAPI on Lambda, Next.js + AI SDK on Vercel) | Accepted — implemented |
 | [002](002-golden-question-evals-in-ci.md) | Golden-Question Evals as a CI/CD Gate | Proposed |
 
 Architecture diagrams live in the [C4 model](../architecture/README.md) (`workspace.dsl` is the single source of truth); keep it in sync when an ADR changes a container, dependency, or flow.

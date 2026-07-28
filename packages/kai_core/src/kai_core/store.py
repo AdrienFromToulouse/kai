@@ -1,0 +1,188 @@
+"""DynamoDB access for the precomputed intelligence table.
+
+Single table, keys ``pk``/``sk``:
+
+    fact  PRODUCT#{product}  FACT#{attribute}#{source_file}
+    flag  FLAGS              {product|-}#{flag_type}#{attribute}
+    run   RUN#{run_id}       META
+"""
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+
+import boto3
+from boto3.dynamodb.conditions import Key
+
+from . import config
+from .corpus import PRODUCTS
+from .models import Fact, Flag, FlagSource, IngestRun, RunStats, RunStatus
+
+_table: Any = None
+
+
+def table() -> Any:
+    global _table
+    if _table is None:
+        _table = boto3.resource("dynamodb", region_name=config.AWS_REGION).Table(config.TABLE_NAME)
+    return _table
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _to_dynamo(value: Any) -> Any:
+    """DynamoDB rejects floats; store them as Decimal."""
+    if isinstance(value, float):
+        return Decimal(str(value))
+    if isinstance(value, dict):
+        return {k: _to_dynamo(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_to_dynamo(v) for v in value]
+    return value
+
+
+def _from_dynamo(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, dict):
+        return {k: _from_dynamo(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_from_dynamo(v) for v in value]
+    return value
+
+
+def fact_keys(fact: Fact) -> tuple[str, str]:
+    return f"PRODUCT#{fact.product}", f"FACT#{fact.attribute}#{fact.source_file}"
+
+
+def flag_keys(flag: Flag) -> tuple[str, str]:
+    return "FLAGS", f"{flag.product or '-'}#{flag.flag_type}#{flag.attribute}"
+
+
+def put_facts(facts: list[Fact], *, table_resource: Any = None) -> int:
+    target = table_resource or table()
+    with target.batch_writer() as batch:
+        for fact in facts:
+            pk, sk = fact_keys(fact)
+            item = _to_dynamo(fact.model_dump(exclude_none=True))
+            item.update({"pk": pk, "sk": sk, "entity": "fact", "created_at": _now()})
+            batch.put_item(Item=item)
+    return len(facts)
+
+
+def put_flags(flags: list[Flag], *, table_resource: Any = None) -> int:
+    target = table_resource or table()
+    with target.batch_writer() as batch:
+        for flag in flags:
+            pk, sk = flag_keys(flag)
+            item = _to_dynamo(flag.model_dump(exclude_none=True))
+            item.update({"pk": pk, "sk": sk, "entity": "flag", "created_at": _now()})
+            batch.put_item(Item=item)
+    return len(flags)
+
+
+def get_facts(
+    product: str, attribute: str | None = None, *, table_resource: Any = None
+) -> list[Fact]:
+    target = table_resource or table()
+    prefix = f"FACT#{attribute}#" if attribute else "FACT#"
+    response = target.query(
+        KeyConditionExpression=Key("pk").eq(f"PRODUCT#{product}") & Key("sk").begins_with(prefix)
+    )
+    return [_fact_from_item(item) for item in response.get("Items", [])]
+
+
+def get_all_facts(*, table_resource: Any = None) -> list[Fact]:
+    facts: list[Fact] = []
+    for product in PRODUCTS:
+        facts.extend(get_facts(product, table_resource=table_resource))
+    return facts
+
+
+def get_flags(product: str | None = None, *, table_resource: Any = None) -> list[Flag]:
+    target = table_resource or table()
+    condition = Key("pk").eq("FLAGS")
+    if product:
+        condition = condition & Key("sk").begins_with(f"{product}#")
+    response = target.query(KeyConditionExpression=condition)
+    return [_flag_from_item(item) for item in response.get("Items", [])]
+
+
+def _fact_from_item(item: dict[str, Any]) -> Fact:
+    data = {k: _from_dynamo(v) for k, v in item.items() if k not in {"pk", "sk", "entity"}}
+    data.pop("created_at", None)
+    return Fact.model_validate(data)
+
+
+def _flag_from_item(item: dict[str, Any]) -> Flag:
+    data = {k: _from_dynamo(v) for k, v in item.items() if k not in {"pk", "sk", "entity"}}
+    data.pop("created_at", None)
+    data["sources"] = [FlagSource.model_validate(s) for s in data.get("sources", [])]
+    return Flag.model_validate(data)
+
+
+def clear_intelligence(*, table_resource: Any = None) -> int:
+    """Delete all fact and flag rows so a re-ingest is idempotent. Runs are kept."""
+    target = table_resource or table()
+    keys: list[tuple[str, str]] = []
+
+    for product in PRODUCTS:
+        response = target.query(KeyConditionExpression=Key("pk").eq(f"PRODUCT#{product}"))
+        keys.extend((item["pk"], item["sk"]) for item in response.get("Items", []))
+
+    response = target.query(KeyConditionExpression=Key("pk").eq("FLAGS"))
+    keys.extend((item["pk"], item["sk"]) for item in response.get("Items", []))
+
+    with target.batch_writer() as batch:
+        for pk, sk in keys:
+            batch.delete_item(Key={"pk": pk, "sk": sk})
+    return len(keys)
+
+
+def create_run(run_id: str, *, table_resource: Any = None) -> IngestRun:
+    run = IngestRun(run_id=run_id, status=RunStatus.queued, started_at=_now())
+    _put_run(run, table_resource=table_resource)
+    return run
+
+
+def update_run(
+    run_id: str,
+    *,
+    status: RunStatus | None = None,
+    step: str | None = None,
+    error: str | None = None,
+    stats: RunStats | None = None,
+    table_resource: Any = None,
+) -> IngestRun:
+    run = get_run(run_id, table_resource=table_resource) or IngestRun(run_id=run_id)
+    if status is not None:
+        run.status = status
+        if status in {RunStatus.succeeded, RunStatus.failed}:
+            run.finished_at = _now()
+    if step is not None:
+        run.step = step
+    if error is not None:
+        run.error = error
+    if stats is not None:
+        run.stats = stats
+    _put_run(run, table_resource=table_resource)
+    return run
+
+
+def get_run(run_id: str, *, table_resource: Any = None) -> IngestRun | None:
+    target = table_resource or table()
+    response = target.get_item(Key={"pk": f"RUN#{run_id}", "sk": "META"})
+    item = response.get("Item")
+    if not item:
+        return None
+    data = {k: _from_dynamo(v) for k, v in item.items() if k not in {"pk", "sk", "entity"}}
+    return IngestRun.model_validate(data)
+
+
+def _put_run(run: IngestRun, *, table_resource: Any = None) -> None:
+    target = table_resource or table()
+    item = _to_dynamo(run.model_dump(exclude_none=True))
+    item.update({"pk": f"RUN#{run.run_id}", "sk": "META", "entity": "ingest_run"})
+    target.put_item(Item=item)

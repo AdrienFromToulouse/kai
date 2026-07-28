@@ -1,0 +1,61 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  kai raw-documents bucket (ADR-001) — the eight source documents, stored
+  verbatim so every citation can be traced back to the original bytes.
+  Versioning is on because a changed source document invalidates every fact
+  extracted from it.
+
+  Deploy:
+    aws cloudformation deploy \
+      --template-file infra/cloudformation/raw-docs-bucket.yaml \
+      --stack-name kai-prod-raw-docs \
+      --parameter-overrides Environment=prod \
+      --region eu-west-1 --profile personal
+
+Parameters:
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+
+Resources:
+  RawDocsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub kai-${Environment}-raw-docs
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-noncurrent-versions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 90
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+      Tags:
+        - Key: Project
+          Value: kai
+        - Key: Environment
+          Value: !Ref Environment
+
+Outputs:
+  BucketName:
+    Value: !Ref RawDocsBucket
+    Export:
+      Name: !Sub ${Environment}-KaiRawDocsBucketName
+  BucketArn:
+    Value: !GetAtt RawDocsBucket.Arn
+    Export:
+      Name: !Sub ${Environment}-KaiRawDocsBucketArn

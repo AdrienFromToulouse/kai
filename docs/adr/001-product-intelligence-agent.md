@@ -1,6 +1,6 @@
 # ADR-001: Product-Intelligence Agent on Strands + AgentCore + S3 Vectors
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-07-28
 **Authors:** Adrien
 **References:** [ADR-002](002-golden-question-evals-in-ci.md), [C4 model](../architecture/README.md)

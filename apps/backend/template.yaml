@@ -1,0 +1,125 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  kai intelligence API (ADR-001) — FastAPI on Lambda behind an IAM-authorised
+  API Gateway. The DynamoDB table, the raw-docs bucket and the S3 Vectors index
+  are owned by infra/cloudformation and scripts/bootstrap_vectors.py; this stack
+  only references them by name.
+
+  Deploy:
+    make backend-reqs
+    sam build -t apps/backend/template.yaml
+    sam deploy --config-env prod
+
+Parameters:
+  Env:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+    Description: Environment suffix used by every kai resource name.
+  ModelId:
+    Type: String
+    Default: eu.amazon.nova-2-lite-v1:0
+    Description: Bedrock inference profile used for extraction and claim judgement.
+  EmbedModelId:
+    Type: String
+    Default: amazon.titan-embed-text-v2:0
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [arm64]
+    MemorySize: 1024
+    Tracing: Active
+
+Resources:
+  KaiApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub kai-${Env}-api
+      StageName: !Ref Env
+      Auth:
+        # Only signed callers (the Vercel server routes) may reach the API.
+        DefaultAuthorizer: AWS_IAM
+      TracingEnabled: true
+
+  KaiBackendFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      # A fixed name lets the function grant itself invoke rights without a
+      # circular dependency between the role and the function.
+      FunctionName: !Sub kai-${Env}-backend
+      CodeUri: .
+      Handler: kai_backend.handler.lambda_handler
+      Description: kai intelligence API and ingest worker
+      # The HTTP path is bounded by API Gateway's 29s limit; this timeout is for
+      # the asynchronous ingest invocation, which runs the whole pipeline.
+      Timeout: 900
+      Environment:
+        Variables:
+          KAI_ENV: !Ref Env
+          MODEL_ID: !Ref ModelId
+          EMBED_MODEL_ID: !Ref EmbedModelId
+      Events:
+        Root:
+          Type: Api
+          Properties:
+            RestApiId: !Ref KaiApi
+            Path: /
+            Method: ANY
+        Proxy:
+          Type: Api
+          Properties:
+            RestApiId: !Ref KaiApi
+            Path: /{proxy+}
+            Method: ANY
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Sub kai-${Env}-intelligence
+        - S3ReadPolicy:
+            BucketName: !Sub kai-${Env}-raw-docs
+        - Statement:
+            - Sid: S3VectorsIngestAndQuery
+              Effect: Allow
+              Action:
+                - s3vectors:CreateVectorBucket
+                - s3vectors:CreateIndex
+                - s3vectors:GetIndex
+                - s3vectors:ListIndexes
+                - s3vectors:PutVectors
+                - s3vectors:GetVectors
+                - s3vectors:QueryVectors
+                - s3vectors:DeleteVectors
+              Resource:
+                - !Sub arn:${AWS::Partition}:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/kai-${Env}-vectors
+                - !Sub arn:${AWS::Partition}:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/kai-${Env}-vectors/index/*
+            - Sid: BedrockEmbeddingAndExtraction
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource:
+                # The EU inference profile routes to models in several regions,
+                # so the foundation-model ARNs stay region-wildcarded.
+                - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/amazon.titan-embed-text-v2:0
+                - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0
+                - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelId}
+            - Sid: SelfInvokeForAsyncIngest
+              Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:kai-${Env}-backend
+
+Outputs:
+  ApiUrl:
+    Description: Base URL of the intelligence API — set as KAI_API_URL on the frontend.
+    Value: !Sub https://${KaiApi}.execute-api.${AWS::Region}.amazonaws.com/${Env}
+    Export:
+      Name: !Sub ${Env}-KaiApiUrl
+  ApiId:
+    Description: REST API id — pass to frontend-caller.yaml so it can scope execute-api:Invoke.
+    Value: !Ref KaiApi
+    Export:
+      Name: !Sub ${Env}-KaiApiId
+  FunctionName:
+    Value: !Ref KaiBackendFunction

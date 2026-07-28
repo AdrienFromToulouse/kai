@@ -1,0 +1,65 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  kai intelligence table (ADR-001) — precomputed facts, flags and ingest runs.
+
+  Single table, keys pk/sk:
+    fact  PRODUCT#{product}  FACT#{attribute}#{source_file}
+    flag  FLAGS              {product|-}#{flag_type}#{attribute}
+    run   RUN#{run_id}       META
+
+  No secondary index: the three product slugs are fixed by the corpus, so
+  listing every fact is three Query calls and every flag is one.
+
+  Deploy:
+    aws cloudformation deploy \
+      --template-file infra/cloudformation/dynamodb.yaml \
+      --stack-name kai-prod-dynamodb \
+      --parameter-overrides Environment=prod \
+      --region eu-west-1 --profile personal
+
+Parameters:
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+
+Resources:
+  IntelligenceTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub kai-${Environment}-intelligence
+      BillingMode: PAY_PER_REQUEST
+      # Every row is rebuilt by POST /ingest, so the table is disposable and
+      # deletion protection would only get in the way of tearing the demo down.
+      DeletionProtectionEnabled: false
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: Project
+          Value: kai
+        - Key: Environment
+          Value: !Ref Environment
+
+Outputs:
+  TableName:
+    Description: Intelligence table name
+    Value: !Ref IntelligenceTable
+    Export:
+      Name: !Sub ${Environment}-KaiIntelligenceTableName
+  TableArn:
+    Description: Intelligence table ARN
+    Value: !GetAtt IntelligenceTable.Arn
+    Export:
+      Name: !Sub ${Environment}-KaiIntelligenceTableArn

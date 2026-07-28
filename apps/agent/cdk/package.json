@@ -1,0 +1,23 @@
+{
+  "name": "kai-agent-cdk",
+  "version": "0.1.0",
+  "private": true,
+  "bin": { "kai": "bin/kai.js" },
+  "scripts": {
+    "build": "tsc",
+    "watch": "tsc -w",
+    "synth": "cdk synth",
+    "deploy": "cdk deploy kai-AgentCoreStack-prod -c env=prod",
+    "diff": "cdk diff"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "aws-cdk": "^2.1000.0",
+    "ts-node": "^10.9.2",
+    "typescript": "~5.9.0"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.220.0",
+    "constructs": "^10.4.2"
+  }
+}
