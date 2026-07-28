@@ -1,6 +1,7 @@
 """Domain models shared by the ingest pipeline, the REST API and the chat agent."""
 
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -102,6 +103,25 @@ class RunStats(BaseModel):
     facts_rejected: int = 0
     claims_rejected: int = 0
     flags: int = 0
+
+
+class Rejection(BaseModel):
+    """A row the verbatim gate threw away, kept so the decision can be audited.
+
+    Reporting only a count tells an analyst that evidence was discarded without
+    letting them judge whether it should have been, so the offending snippet is
+    kept alongside the reason. ``snippet`` is what the model claimed to be
+    quoting -- not text from the document, which is precisely why it was cut.
+    """
+
+    kind: Literal["fact", "claim"]
+    reason: str
+    source_file: str
+    snippet: str = ""
+    product: str | None = None
+    attribute: str | None = None
+    value: str | None = None
+    claim_text: str | None = None
 
 
 class IngestRun(BaseModel):

@@ -15,7 +15,7 @@ import boto3
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from kai_core import config as core_config
 from kai_core import store
-from kai_core.models import IngestRun
+from kai_core.models import IngestRun, Rejection
 
 from kai_backend import config
 from kai_backend.ingest.worker import run_ingest
@@ -55,9 +55,19 @@ def start_ingest(background: BackgroundTasks) -> dict[str, str]:
     return {"run_id": run_id, "status": "queued", "poll": f"/ingest/{run_id}"}
 
 
-@router.get("/ingest/{run_id}", response_model=IngestRun)
-def get_ingest_run(run_id: str) -> IngestRun:
+class IngestRunDetail(IngestRun):
+    """A run plus the evidence it threw away.
+
+    Composed on read rather than stored on the run item, so the persisted shape
+    stays a single small record while the caller still gets one round trip.
+    """
+
+    rejections: list[Rejection] = []
+
+
+@router.get("/ingest/{run_id}", response_model=IngestRunDetail)
+def get_ingest_run(run_id: str) -> IngestRunDetail:
     run = store.get_run(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail=f"no ingest run with id {run_id}")
-    return run
+    return IngestRunDetail(**run.model_dump(), rejections=store.get_rejections(run_id))

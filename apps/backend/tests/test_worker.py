@@ -42,6 +42,34 @@ def test_full_pipeline_builds_the_knowledge_base_and_succeeds(table, fake_s3):
     assert len(vectors_client.indexes) == 1
 
 
+def test_a_rejected_row_is_kept_with_the_snippet_that_failed_the_gate(table, fake_s3):
+    """The count and the evidence must agree, or the number cannot be audited."""
+    bedrock = bedrock_returning(
+        [
+            {
+                "product": "wellwoman-original",
+                "attribute": "pack_size",
+                "value": "30",
+                "unit": "capsules",
+                "basis": "per_pack",
+                "snippet": "no document anywhere contains this sentence",
+                "confidence": 0.9,
+            }
+        ]
+    )
+
+    run(table, fake_s3, bedrock)
+
+    stats = store.get_run("run-1", table_resource=table).stats
+    rejections = store.get_rejections("run-1", table_resource=table)
+
+    assert len(rejections) == stats.facts_rejected + stats.claims_rejected
+    assert rejections[0].kind == "fact"
+    assert rejections[0].snippet == "no document anywhere contains this sentence"
+    assert rejections[0].attribute == "pack_size"
+    assert rejections[0].source_file.endswith((".md", ".txt", ".html"))
+
+
 def test_a_discarded_claim_is_not_reported_as_a_lost_fact(table, fake_s3):
     """The two counters answer different questions.
 

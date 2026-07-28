@@ -75,16 +75,63 @@ export function IngestButton({ onComplete }: { onComplete: () => void }) {
         <span className="text-xs text-[var(--color-muted)]">{run.step}</span>
       )}
 
-      {run?.status === 'succeeded' && (
-        <span className="text-xs text-[var(--color-muted)]">
-          {run.stats.documents} documents · {run.stats.chunks} chunks ·{' '}
-          {run.stats.facts_extracted} facts · {run.stats.flags} flags
-          {run.stats.facts_rejected > 0 &&
-            ` · ${run.stats.facts_rejected} rejected for unverifiable evidence`}
-        </span>
-      )}
+      {run?.status === 'succeeded' && <RunSummary run={run} />}
 
       {error && <span className="text-xs text-[var(--color-blocked)]">{error}</span>}
     </div>
+  );
+}
+
+const counts = (run: IngestRun) =>
+  `${run.stats.documents} documents · ${run.stats.chunks} chunks · ` +
+  `${run.stats.facts_extracted} facts · ${run.stats.flags} flags`;
+
+/**
+ * Reporting only a count would tell an analyst that evidence was discarded
+ * without letting them judge whether it should have been, so the dropped rows
+ * expand inline. A native <details> keeps it keyboard accessible for free.
+ */
+function RunSummary({ run }: { run: IngestRun }) {
+  const dropped = run.stats.facts_rejected + run.stats.claims_rejected;
+  const rejections = run.rejections ?? [];
+
+  if (dropped === 0) {
+    return <span className="text-xs text-[var(--color-muted)]">{counts(run)}</span>;
+  }
+
+  const parts = [
+    run.stats.facts_rejected > 0 && `${run.stats.facts_rejected} facts`,
+    run.stats.claims_rejected > 0 && `${run.stats.claims_rejected} claims`,
+  ].filter(Boolean);
+
+  return (
+    <details className="text-xs text-[var(--color-muted)]">
+      <summary className="cursor-pointer marker:text-[var(--color-line)] hover:text-[var(--color-ink)]">
+        {counts(run)} · {parts.join(' and ')} dropped: evidence not verbatim
+      </summary>
+
+      <ul className="mt-2 max-h-64 space-y-2 overflow-y-auto rounded-md border border-[var(--color-line)] bg-[var(--color-surface)] p-3">
+        {rejections.map((rejection, index) => (
+          <li key={`${rejection.source_file}-${index}`} className="space-y-0.5">
+            <div className="text-[var(--color-ink)]">
+              <span className="font-medium">{rejection.source_file}</span>
+              <span className="text-[var(--color-muted)]">
+                {' '}
+                · {rejection.kind}
+                {rejection.attribute || rejection.claim_text
+                  ? ` · ${rejection.attribute ?? rejection.claim_text}`
+                  : ''}
+              </span>
+            </div>
+            <div className="text-[var(--color-muted)]">{rejection.reason}</div>
+            {rejection.snippet && (
+              <div className="font-mono text-[11px] break-words text-[var(--color-conflict)]">
+                claimed: “{rejection.snippet}”
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }

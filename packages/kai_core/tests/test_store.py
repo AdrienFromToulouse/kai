@@ -1,6 +1,15 @@
 from fakes import FakeTable
 from kai_core import store
-from kai_core.models import Basis, Fact, Flag, FlagSource, FlagType, RunStats, RunStatus
+from kai_core.models import (
+    Basis,
+    Fact,
+    Flag,
+    FlagSource,
+    FlagType,
+    Rejection,
+    RunStats,
+    RunStatus,
+)
 
 
 def make_fact(**overrides) -> Fact:
@@ -180,6 +189,59 @@ def test_clear_intelligence_removes_facts_and_flags_but_keeps_runs():
     assert store.get_all_facts(table_resource=table) == []
     assert store.get_flags(table_resource=table) == []
     assert store.get_run("run-1", table_resource=table) is not None
+
+
+def test_rejections_round_trip_and_stay_scoped_to_their_run():
+    """The discarded snippet is the point: a count alone cannot be audited."""
+    table = FakeTable()
+    store.create_run("run-a", table_resource=table)
+    store.create_run("run-b", table_resource=table)
+
+    written = store.put_rejections(
+        "run-a",
+        [
+            Rejection(
+                kind="fact",
+                reason="snippet is not a verbatim substring of the source",
+                source_file="07_supplement_comparison_review_UNDATED.txt",
+                snippet="DHA 320 mg per serving",
+                product="ritual-essential-for-women",
+                attribute="omega_3_dha",
+                value="320",
+            ),
+            Rejection(
+                kind="claim",
+                reason="claim snippet not verbatim",
+                source_file="01_ritual_essential_for_women_official.md",
+                snippet="supports immunity",
+                claim_text="supports immunity",
+            ),
+        ],
+        table_resource=table,
+    )
+
+    stored = store.get_rejections("run-a", table_resource=table)
+
+    assert written == 2
+    assert [r.kind for r in stored] == ["fact", "claim"]
+    assert stored[0].snippet == "DHA 320 mg per serving"
+    assert stored[0].attribute == "omega_3_dha"
+    assert store.get_rejections("run-b", table_resource=table) == []
+    # Rejections live in the run's partition but must not be mistaken for it.
+    assert store.get_run("run-a", table_resource=table).run_id == "run-a"
+
+
+def test_a_long_rejected_snippet_is_truncated():
+    table = FakeTable()
+
+    store.put_rejections(
+        "run-c",
+        [Rejection(kind="fact", reason="not verbatim", source_file="x.md", snippet="z" * 2000)],
+        table_resource=table,
+    )
+
+    stored = store.get_rejections("run-c", table_resource=table)
+    assert len(stored[0].snippet) == store.MAX_REJECTION_SNIPPET
 
 
 def test_run_lifecycle_tracks_status_step_and_stats():

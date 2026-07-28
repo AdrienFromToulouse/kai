@@ -12,7 +12,16 @@ import boto3
 from kai_core import chunking, compliance, config, conflicts, embeddings, normalize, store, vectors
 from kai_core import extraction as extraction_module
 from kai_core.corpus import CLAIMS_REGISTER_FILE, CORPUS, meta_for
-from kai_core.models import DocType, Fact, Flag, FlagSource, FlagType, RunStats, RunStatus
+from kai_core.models import (
+    DocType,
+    Fact,
+    Flag,
+    FlagSource,
+    FlagType,
+    Rejection,
+    RunStats,
+    RunStatus,
+)
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +107,7 @@ def run_ingest(
         store.update_run(run_id, step="extracting facts", table_resource=table)
         facts: list[Fact] = []
         claims: list[tuple[str, extraction_module.ExtractedClaim]] = []
+        rejections: list[Rejection] = []
         for source_file, raw_text in documents.items():
             if meta_for(source_file).doc_type == DocType.claims_register:
                 continue
@@ -113,6 +123,7 @@ def run_ingest(
             stats.facts_rejected += sum(1 for row in rejected if row.kind == "fact")
             stats.claims_rejected += sum(1 for row in rejected if row.kind == "claim")
             for row in rejected:
+                rejections.append(_rejection(source_file, row))
                 log.warning(
                     "rejected %s from %s: %s | %s",
                     row.kind,
@@ -148,6 +159,7 @@ def run_ingest(
             [flag.model_copy(update={"run_id": run_id}) for flag in flags],
             table_resource=table,
         )
+        store.put_rejections(run_id, rejections, table_resource=table)
 
         store.update_run(
             run_id, status=RunStatus.succeeded, step="done", stats=stats, table_resource=table
@@ -164,6 +176,21 @@ def run_ingest(
             table_resource=table,
         )
         raise
+
+
+def _rejection(source_file: str, row: extraction_module.RejectedRow) -> Rejection:
+    """Keep a discarded row auditable: which document, why, and what was claimed."""
+    payload = row.payload
+    return Rejection(
+        kind=row.kind,
+        reason=row.reason,
+        source_file=source_file,
+        snippet=str(payload.get("snippet") or ""),
+        product=payload.get("product"),
+        attribute=payload.get("attribute"),
+        value=payload.get("value"),
+        claim_text=payload.get("claim_text"),
+    )
 
 
 def _compliance_flag(

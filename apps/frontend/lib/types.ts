@@ -52,6 +52,19 @@ export interface FlagsResponse {
   by_type: Record<string, number>;
 }
 
+/** A row the verbatim gate discarded. `snippet` is what the model claimed to be
+ *  quoting — text that is not in the document, which is why it was cut. */
+export interface Rejection {
+  kind: 'fact' | 'claim';
+  reason: string;
+  source_file: string;
+  snippet?: string;
+  product?: string | null;
+  attribute?: string | null;
+  value?: string | null;
+  claim_text?: string | null;
+}
+
 export interface IngestRun {
   run_id: string;
   status: 'queued' | 'running' | 'succeeded' | 'failed';
@@ -65,8 +78,10 @@ export interface IngestRun {
     vectors: number;
     facts_extracted: number;
     facts_rejected: number;
+    claims_rejected: number;
     flags: number;
   };
+  rejections?: Rejection[];
 }
 
 export const PRODUCT_LABELS: Record<string, string> = {

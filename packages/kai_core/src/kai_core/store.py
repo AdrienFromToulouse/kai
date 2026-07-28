@@ -5,6 +5,7 @@ Single table, keys ``pk``/``sk``:
     fact  PRODUCT#{product}  FACT#{attribute}#{basis}#{unit|-}#{source_file}#{line_range}
     flag  FLAGS              {product|-}#{flag_type}#{attribute}
     run   RUN#{run_id}       META
+    rej   RUN#{run_id}       REJECT#{nnn}
 
 The fact key is wide because one document states the same attribute several
 times and means something different each time: doc 01 gives vitamin D3 as
@@ -28,7 +29,7 @@ from boto3.dynamodb.conditions import Key
 
 from . import config
 from .corpus import PRODUCTS
-from .models import Fact, Flag, FlagSource, IngestRun, RunStats, RunStatus
+from .models import Fact, Flag, FlagSource, IngestRun, Rejection, RunStats, RunStatus
 
 _table: Any = None
 
@@ -207,6 +208,42 @@ def get_run(run_id: str, *, table_resource: Any = None) -> IngestRun | None:
         return None
     data = {k: _from_dynamo(v) for k, v in item.items() if k not in {"pk", "sk", "entity"}}
     return IngestRun.model_validate(data)
+
+
+#: Stored snippets are bounded: a rejected snippet is model output, so its
+#: length is not something the corpus constrains.
+MAX_REJECTION_SNIPPET = 500
+
+
+def put_rejections(run_id: str, rejections: list[Rejection], *, table_resource: Any = None) -> int:
+    """Persist the rows the verbatim gate discarded, under the run that made them."""
+    items: dict[tuple[str, str], dict[str, Any]] = {}
+    for index, rejection in enumerate(rejections):
+        pk, sk = f"RUN#{run_id}", f"REJECT#{index:03d}"
+        trimmed = rejection.model_copy(
+            update={"snippet": rejection.snippet[:MAX_REJECTION_SNIPPET]}
+        )
+        item = _to_dynamo(trimmed.model_dump(exclude_none=True))
+        item.update({"pk": pk, "sk": sk, "entity": "rejection", "created_at": _now()})
+        items[(pk, sk)] = item
+    return _write_unique(table_resource or table(), items)
+
+
+def get_rejections(run_id: str, *, table_resource: Any = None) -> list[Rejection]:
+    target = table_resource or table()
+    response = target.query(
+        KeyConditionExpression=Key("pk").eq(f"RUN#{run_id}") & Key("sk").begins_with("REJECT#")
+    )
+    return [
+        Rejection.model_validate(
+            {
+                k: _from_dynamo(v)
+                for k, v in item.items()
+                if k not in {"pk", "sk", "entity", "created_at"}
+            }
+        )
+        for item in response.get("Items", [])
+    ]
 
 
 def _put_run(run: IngestRun, *, table_resource: Any = None) -> None:
