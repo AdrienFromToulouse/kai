@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kai-core"
+version = "0.1.0"
+description = "Shared retrieval, extraction, compliance and conflict-detection logic for kai"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "boto3>=1.40",
+  "pydantic>=2.9,<3",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kai_core"]
