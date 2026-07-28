@@ -129,8 +129,17 @@ class FakeS3:
 
 
 class _BatchWriter:
+    """Batch writer that rejects duplicate keys the way BatchWriteItem does.
+
+    Real DynamoDB fails the *whole* request with a ValidationException if two
+    items in it share a key. An in-memory dict would instead let the second
+    write silently win, so this fake would pass code that dies in production --
+    which is exactly what happened once.
+    """
+
     def __init__(self, table: "FakeTable") -> None:
         self._table = table
+        self._seen: set[tuple[str, str]] = set()
 
     def __enter__(self) -> "_BatchWriter":
         return self
@@ -139,6 +148,13 @@ class _BatchWriter:
         return None
 
     def put_item(self, Item: dict[str, Any]) -> None:  # noqa: N803 - boto3 signature
+        key = (Item["pk"], Item["sk"])
+        if key in self._seen:
+            raise ValueError(
+                "An error occurred (ValidationException) when calling the BatchWriteItem "
+                f"operation: Provided list of item keys contains duplicates: {key}"
+            )
+        self._seen.add(key)
         self._table.put_item(Item=Item)
 
     def delete_item(self, Key: dict[str, Any]) -> None:  # noqa: N803 - boto3 signature

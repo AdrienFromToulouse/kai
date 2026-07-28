@@ -11,7 +11,7 @@ from enum import StrEnum
 from typing import Any
 
 import boto3
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from . import config, retrieval
 from .corpus import CLAIMS_REGISTER_FILE
@@ -42,6 +42,7 @@ def bedrock_runtime() -> Any:
 class Verdict(StrEnum):
     compliant = "compliant"
     non_compliant = "non_compliant"
+    not_a_claim = "not_a_claim"
     unknown = "unknown"
 
 
@@ -54,6 +55,7 @@ class ComplianceResult(BaseModel):
 
 
 class _Judgement(BaseModel):
+    is_health_claim: bool
     authorised: bool
     register_citation: str = ""
     reason: str = ""
@@ -154,10 +156,17 @@ def _judge_with_model(
             system=[
                 {
                     "text": (
-                        "You check whether a marketing claim uses wording authorised "
-                        "under EU Regulation (EC) No 1924/2006 or the GB NHC register. "
-                        "Only the exact authorised wording is permitted; a scientifically "
-                        "plausible claim is not automatically legal. Answer strictly."
+                        "You check marketing text against EU Regulation (EC) No 1924/2006 "
+                        "and the GB NHC register.\n\n"
+                        "First decide `is_health_claim`: does the text state that the "
+                        "product or a nutrient affects health or a bodily function? "
+                        "Diet suitability (vegan, gluten-free, non-GMO), origin, "
+                        "certification, testing, directions, format and price are NOT "
+                        "health claims -- for those set is_health_claim false and stop; "
+                        "claims law does not govern them.\n\n"
+                        "Only if it is a health claim, judge `authorised`: nothing but "
+                        "the exact authorised wording is permitted, and a scientifically "
+                        "plausible claim is not automatically legal."
                     )
                 }
             ],
@@ -168,8 +177,8 @@ def _judge_with_model(
                         {
                             "text": (
                                 f"Register:\n{register_text}\n\n"
-                                f"Claim under review: {claim_text!r}\n\n"
-                                "Is this authorised wording?"
+                                f"Text under review: {claim_text!r}\n\n"
+                                "Is this a health claim, and if so is it authorised wording?"
                             )
                         }
                     ],
@@ -212,7 +221,29 @@ def _judge_with_model(
             method="llm",
         )
 
-    judgement = _Judgement.model_validate(payload)
+    try:
+        judgement = _Judgement.model_validate(payload)
+    except ValidationError as error:
+        # An unparseable judgement must not take the whole ingest down with it.
+        return ComplianceResult(
+            claim_text=claim_text,
+            verdict=Verdict.unknown,
+            reason=f"Judgement malformed: {error}",
+            method="llm",
+        )
+
+    if not judgement.is_health_claim:
+        # Claims law only governs statements about health effects. Judging a
+        # product attribute against the register would flag "Made in Germany"
+        # as non-compliant purely for not being authorised wording.
+        return ComplianceResult(
+            claim_text=claim_text,
+            verdict=Verdict.not_a_claim,
+            reason=judgement.reason
+            or "Not a health or nutrition claim; the register does not apply.",
+            method="llm",
+        )
+
     return ComplianceResult(
         claim_text=claim_text,
         verdict=Verdict.compliant if judgement.authorised else Verdict.non_compliant,

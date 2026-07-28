@@ -85,7 +85,17 @@ function FactTable({ facts }: { facts: Fact[] }) {
       </thead>
       <tbody>
         {facts.map((fact) => {
-          const key = `${fact.product}-${fact.attribute}-${fact.source_file}`;
+          // One document can state the same attribute more than once and mean
+          // different things -- doc 01 lists a US price and "EU / UK price: not
+          // published" as two `price` facts. This mirrors the row's DynamoDB key.
+          const key = [
+            fact.product,
+            fact.attribute,
+            fact.basis,
+            fact.unit ?? "-",
+            fact.source_file,
+            fact.line_range,
+          ].join("-");
           const open = expanded === key;
           return (
             <tr

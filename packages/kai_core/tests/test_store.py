@@ -29,6 +29,80 @@ def test_facts_round_trip_including_float_confidence():
     assert facts[0].snippet == "Pack size: 30 capsules"
 
 
+def test_one_document_can_state_the_same_attribute_in_two_units():
+    """Doc 01 gives vitamin D3 as "25 ug (1000 IU)" -- both must survive.
+
+    Keyed on attribute and source alone these collided, which failed the whole
+    BatchWriteItem and lost every fact in the run.
+    """
+    table = FakeTable()
+    micrograms = make_fact(attribute="vitamin_d3", value="25", unit="ug")
+    international_units = make_fact(attribute="vitamin_d3", value="1000", unit="IU")
+
+    written = store.put_facts([micrograms, international_units], table_resource=table)
+
+    stored = store.get_facts("wellwoman-original", "vitamin_d3", table_resource=table)
+    assert written == 2
+    assert sorted(fact.unit for fact in stored) == ["IU", "ug"]
+
+
+def test_same_attribute_per_capsule_and_per_serving_are_separate_rows():
+    table = FakeTable()
+    per_capsule = make_fact(attribute="vitamin_b12", value="25", basis=Basis.per_capsule)
+    per_serving = make_fact(attribute="vitamin_b12", value="50", basis=Basis.per_serving)
+
+    written = store.put_facts([per_capsule, per_serving], table_resource=table)
+
+    stored = store.get_facts("wellwoman-original", "vitamin_b12", table_resource=table)
+    assert written == 2
+    assert sorted(fact.value for fact in stored) == ["25", "50"]
+
+
+def test_a_price_and_its_absence_marker_from_one_document_both_survive():
+    """Doc 01 states both "$39.00 USD" and "EU / UK price: not published".
+
+    They share attribute, basis and unit, so without line_range in the key the
+    de-duplication silently dropped one -- and losing the absence marker is what
+    stops the conflict detector from raising the "missing EU/UK price" flag.
+    """
+    table = FakeTable()
+    us_price = make_fact(attribute="price", value="$39.00 USD", unit=None, line_range="24-24")
+    no_eu_price = make_fact(attribute="price", value="not published", unit=None, line_range="25-25")
+
+    written = store.put_facts([us_price, no_eu_price], table_resource=table)
+
+    values = sorted(
+        f.value for f in store.get_facts("wellwoman-original", "price", table_resource=table)
+    )
+    assert written == 2
+    assert values == ["$39.00 USD", "not published"]
+
+
+def test_identical_facts_collapse_instead_of_failing_the_batch():
+    """A model can emit the same row twice; that must not cost the whole run."""
+    table = FakeTable()
+
+    written = store.put_facts([make_fact(), make_fact()], table_resource=table)
+
+    assert written == 1
+    assert len(store.get_facts("wellwoman-original", table_resource=table)) == 1
+
+
+def test_identical_flags_collapse_instead_of_failing_the_batch():
+    table = FakeTable()
+    flag = Flag(
+        flag_type=FlagType.conflict,
+        product="wellwoman-original",
+        attribute="suitable_for_vegans",
+        summary="yes vs no",
+    )
+
+    written = store.put_flags([flag, flag], table_resource=table)
+
+    assert written == 1
+    assert len(store.get_flags(table_resource=table)) == 1
+
+
 def test_facts_can_be_filtered_by_attribute():
     table = FakeTable()
     store.put_facts(

@@ -1,8 +1,10 @@
 from fakes import FakeBedrock, load_doc, tool_response
-from kai_core import extraction
+from kai_core import extraction, normalize
+from kai_core.models import DocFormat
 
 DATASHEET = "05_moleqlar_vitamin_b_komplex_datasheet_PDF_extract.txt"
 OFFICIAL = "03_vitabiotics_wellwoman_original_official.md"
+LISTING = "04_wellwoman_holland_and_barrett_listing.html"
 
 
 def test_verbatim_snippet_is_accepted_and_its_line_range_computed():
@@ -37,6 +39,52 @@ def test_verbatim_snippet_is_accepted_and_its_line_range_computed():
     assert facts[0].snippet == "Vitam1n B12 (Methylcobalam1n)"
     assert facts[0].doc_type == "datasheet"
     assert claims == []
+
+
+def test_html_is_quoted_as_a_reader_sees_it_and_still_cites_the_file_line():
+    """The listing's raw bytes say ``&pound;7.99``; a reader sees ``£7.99``.
+
+    Comparing the natural quotation against the markup rejected it as fabricated,
+    so the Wellwoman price never reached the table and its conflict with the
+    official £8.95 went unflagged. HTML is therefore extracted from its
+    de-marked-up text, with the line range mapped back to the original file.
+    """
+    raw = load_doc(LISTING)
+    source = normalize.source_text(raw, DocFormat.html)
+    client = FakeBedrock(
+        [
+            tool_response(
+                extraction.TOOL_NAME,
+                {
+                    "facts": [
+                        {
+                            "product": "wellwoman-original",
+                            "attribute": "price",
+                            "value": "7.99",
+                            "unit": "GBP",
+                            "basis": "unspecified",
+                            "snippet": "£7.99",
+                            "confidence": 0.9,
+                        }
+                    ],
+                    "claims": [],
+                },
+            )
+        ]
+    )
+
+    facts, _, rejected = extraction.extract_document(
+        LISTING,
+        source,
+        client=client,
+        line_map=normalize.source_line_map(raw, DocFormat.html),
+    )
+
+    assert rejected == []
+    assert facts[0].snippet == "£7.99"
+    # Raw line 5 is `<div class="price">&pound;7.99</div>`.
+    assert facts[0].line_range == "5-5"
+    assert "&pound;7.99" in raw.splitlines()[4]
 
 
 def test_snippet_that_cleans_up_the_source_is_rejected_as_fabricated():

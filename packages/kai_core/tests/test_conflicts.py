@@ -4,7 +4,9 @@ from kai_core import conflicts
 from kai_core.models import Basis, Fact, FlagType
 
 
-def fact(product, attribute, value, source_file, unit=None, basis=Basis.unspecified) -> Fact:
+def fact(
+    product, attribute, value, source_file, unit=None, basis=Basis.unspecified, snippet=None
+) -> Fact:
     return Fact(
         product=product,
         attribute=attribute,
@@ -12,7 +14,7 @@ def fact(product, attribute, value, source_file, unit=None, basis=Basis.unspecif
         unit=unit,
         basis=basis,
         source_file=source_file,
-        snippet=f"{attribute}: {value}",
+        snippet=snippet if snippet is not None else f"{attribute}: {value}",
         line_range="1-1",
         confidence=0.9,
     )
@@ -139,6 +141,50 @@ def test_missing_eu_uk_price_is_a_gap_corroborated_by_every_source():
     assert len(found) == 1
     assert len(found[0].sources) == 3
     assert flags_for(facts, FlagType.conflict) == []
+
+
+def test_a_us_price_does_not_answer_the_missing_eu_uk_price():
+    """The real doc 01: "$39.00 USD" and "EU / UK price: not published", one line apart.
+
+    Grouping every price together let the US figure stand in for the EU/UK one,
+    so the gap went unflagged against the live corpus even though the
+    absence-only fixture above passed.
+    """
+    facts = [
+        fact(
+            "ritual-essential-for-women",
+            "price",
+            "$39.00 USD",
+            "01_official.md",
+            snippet="Price: $39.00 USD (direct, US).",
+        ),
+        fact(
+            "ritual-essential-for-women",
+            "price",
+            "not published",
+            "01_official.md",
+            snippet="EU / UK price: not published.",
+        ),
+    ]
+
+    gaps = flags_for(facts, FlagType.missing)
+
+    assert [flag.attribute for flag in gaps] == ["price_eu_uk"]
+    assert flags_for(facts, FlagType.conflict) == []
+
+
+def test_a_price_compares_even_when_only_its_snippet_carries_the_symbol():
+    """The H&B listing yields the value "7.99"; the £ lives in the snippet.
+
+    Without it the amount has no currency, so it was never comparable with the
+    official £8.95 and the seeded price conflict stayed hidden.
+    """
+    facts = [
+        fact("wellwoman-original", "price", "£8.95", "03_official.md"),
+        fact("wellwoman-original", "price", "7.99", "04_hb_listing.html", snippet="£7.99"),
+    ]
+
+    assert len(flags_for(facts, FlagType.conflict)) == 1
 
 
 def test_a_value_alongside_an_absence_marker_is_not_a_gap():

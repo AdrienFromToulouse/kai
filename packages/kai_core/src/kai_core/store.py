@@ -2,9 +2,21 @@
 
 Single table, keys ``pk``/``sk``:
 
-    fact  PRODUCT#{product}  FACT#{attribute}#{source_file}
+    fact  PRODUCT#{product}  FACT#{attribute}#{basis}#{unit|-}#{source_file}#{line_range}
     flag  FLAGS              {product|-}#{flag_type}#{attribute}
     run   RUN#{run_id}       META
+
+The fact key is wide because one document states the same attribute several
+times and means something different each time: doc 01 gives vitamin D3 as
+"25 ug (1000 IU)" (two units), nutrients appear both per-capsule and
+per-serving, and doc 01 lists both "$39.00 USD" and "EU / UK price: not
+published" as prices. ``line_range`` is the final discriminator -- two distinct
+statements always come from different lines, so it separates them while a
+genuinely repeated extraction still collapses.
+
+Getting this wrong is expensive in two different ways: too narrow a key makes
+DynamoDB reject the whole BatchWriteItem (losing every fact in the run), and
+de-duplicating without these fields silently discards real measurements.
 """
 
 from datetime import UTC, datetime
@@ -54,33 +66,49 @@ def _from_dynamo(value: Any) -> Any:
 
 
 def fact_keys(fact: Fact) -> tuple[str, str]:
-    return f"PRODUCT#{fact.product}", f"FACT#{fact.attribute}#{fact.source_file}"
+    return (
+        f"PRODUCT#{fact.product}",
+        f"FACT#{fact.attribute}#{fact.basis}#{fact.unit or '-'}"
+        f"#{fact.source_file}#{fact.line_range}",
+    )
 
 
 def flag_keys(flag: Flag) -> tuple[str, str]:
     return "FLAGS", f"{flag.product or '-'}#{flag.flag_type}#{flag.attribute}"
 
 
-def put_facts(facts: list[Fact], *, table_resource: Any = None) -> int:
-    target = table_resource or table()
+def _write_unique(target: Any, items: dict[tuple[str, str], dict[str, Any]]) -> int:
+    """Write items already collapsed by key, and report how many rows landed.
+
+    BatchWriteItem rejects the entire request if two items share a key, so the
+    caller de-duplicates first rather than relying on boto3's
+    ``overwrite_by_pkeys`` -- that only looks inside each 25-item flush buffer,
+    so a collision spanning a flush would still fail the run.
+    """
     with target.batch_writer() as batch:
-        for fact in facts:
-            pk, sk = fact_keys(fact)
-            item = _to_dynamo(fact.model_dump(exclude_none=True))
-            item.update({"pk": pk, "sk": sk, "entity": "fact", "created_at": _now()})
+        for item in items.values():
             batch.put_item(Item=item)
-    return len(facts)
+    return len(items)
+
+
+def put_facts(facts: list[Fact], *, table_resource: Any = None) -> int:
+    items: dict[tuple[str, str], dict[str, Any]] = {}
+    for fact in facts:
+        pk, sk = fact_keys(fact)
+        item = _to_dynamo(fact.model_dump(exclude_none=True))
+        item.update({"pk": pk, "sk": sk, "entity": "fact", "created_at": _now()})
+        items[(pk, sk)] = item
+    return _write_unique(table_resource or table(), items)
 
 
 def put_flags(flags: list[Flag], *, table_resource: Any = None) -> int:
-    target = table_resource or table()
-    with target.batch_writer() as batch:
-        for flag in flags:
-            pk, sk = flag_keys(flag)
-            item = _to_dynamo(flag.model_dump(exclude_none=True))
-            item.update({"pk": pk, "sk": sk, "entity": "flag", "created_at": _now()})
-            batch.put_item(Item=item)
-    return len(flags)
+    items: dict[tuple[str, str], dict[str, Any]] = {}
+    for flag in flags:
+        pk, sk = flag_keys(flag)
+        item = _to_dynamo(flag.model_dump(exclude_none=True))
+        item.update({"pk": pk, "sk": sk, "entity": "flag", "created_at": _now()})
+        items[(pk, sk)] = item
+    return _write_unique(table_resource or table(), items)
 
 
 def get_facts(

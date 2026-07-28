@@ -94,19 +94,28 @@ def parse_number(text: str) -> Decimal | None:
         return None
 
 
-def parse_money(text: str) -> Quantity | None:
-    """Parse a monetary amount such as ``£7.99``, ``EUR 24,90`` or ``19,99 €``."""
-    currency: str | None = None
+def currency_of(text: str | None) -> str | None:
+    """The currency a piece of text is written in, by symbol or ISO code."""
+    if not text:
+        return None
     for symbol, code in _CURRENCY_SYMBOLS.items():
         if symbol in text:
-            currency = code
-            break
-    if currency is None:
-        lowered = text.lower()
-        for code_text, code in _CURRENCY_CODES.items():
-            if re.search(rf"\b{code_text}\b", lowered):
-                currency = code
-                break
+            return code
+    lowered = text.lower()
+    for code_text, code in _CURRENCY_CODES.items():
+        if re.search(rf"\b{code_text}\b", lowered):
+            return code
+    return None
+
+
+def parse_money(text: str, *, context: str | None = None) -> Quantity | None:
+    """Parse a monetary amount such as ``£7.99``, ``EUR 24,90`` or ``19,99 €``.
+
+    ``context`` supplies the currency when the value alone omits it: an HTML
+    listing yields the value "7.99" whose surrounding snippet still reads
+    "£7.99", and without the symbol that price cannot be compared with any other.
+    """
+    currency = currency_of(text) or currency_of(context)
     if currency is None:
         return None
 

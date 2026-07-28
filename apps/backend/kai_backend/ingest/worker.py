@@ -64,8 +64,20 @@ def run_ingest(
                 f"no corpus documents found in s3://{config.RAW_DOCS_BUCKET} — run the seed script first"
             )
 
-        documents = {key.rsplit("/", 1)[-1]: read_document(key, client=s3) for key in keys}
-        stats.documents = len(documents)
+        raw_documents = {key.rsplit("/", 1)[-1]: read_document(key, client=s3) for key in keys}
+        stats.documents = len(raw_documents)
+
+        # The text everything downstream quotes. HTML is flattened so a citation
+        # matches what a reader sees; the line map carries each flattened line
+        # back to the original file. See ADR-001 §Ingestion pipeline.
+        documents = {
+            source_file: normalize.source_text(raw, meta_for(source_file).doc_format)
+            for source_file, raw in raw_documents.items()
+        }
+        line_maps = {
+            source_file: normalize.source_line_map(raw, meta_for(source_file).doc_format)
+            for source_file, raw in raw_documents.items()
+        }
 
         store.update_run(run_id, step="building knowledge base", table_resource=table)
         vectors.ensure_index(client=vectors_client)
@@ -76,7 +88,7 @@ def run_ingest(
                 continue
             # Normalisation improves the embedding; the stored snippet stays verbatim.
             embedded = embeddings.embed_batch(
-                [normalize.normalize(chunk.text, meta.doc_format) for chunk in chunks],
+                [normalize.embedding_text(chunk.text, meta.doc_format) for chunk in chunks],
                 client=bedrock,
             )
             stats.chunks += len(chunks)
@@ -89,7 +101,7 @@ def run_ingest(
             if meta_for(source_file).doc_type == DocType.claims_register:
                 continue
             extracted, doc_claims, rejected = extraction_module.extract_document(
-                source_file, raw_text, client=bedrock
+                source_file, raw_text, client=bedrock, line_map=line_maps.get(source_file)
             )
             facts.extend(extracted)
             claims.extend((source_file, claim) for claim in doc_claims)
@@ -103,7 +115,11 @@ def run_ingest(
         flags: list[Flag] = [
             flag
             for source_file, claim in claims
-            if (flag := _compliance_flag(source_file, claim, register_text, documents, bedrock))
+            if (
+                flag := _compliance_flag(
+                    source_file, claim, register_text, documents, bedrock, line_maps
+                )
+            )
         ]
 
         store.update_run(run_id, step="detecting conflicts and gaps", table_resource=table)
@@ -145,12 +161,16 @@ def _compliance_flag(
     register_text: str,
     documents: dict[str, str],
     bedrock: Any,
+    line_maps: dict[str, list[int] | None] | None = None,
 ) -> Flag | None:
     result = compliance.check_claim(claim.claim_text, register_text=register_text, client=bedrock)
     if result.verdict != compliance.Verdict.non_compliant:
         return None
 
-    line_range = chunking.line_range_for(documents.get(source_file, ""), claim.snippet) or ""
+    found = chunking.line_range_for(documents.get(source_file, ""), claim.snippet)
+    line_range = (
+        extraction_module.map_line_range(found, (line_maps or {}).get(source_file)) if found else ""
+    )
     return Flag(
         flag_type=FlagType.non_compliant_claim,
         product=claim.product,

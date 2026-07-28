@@ -3,7 +3,8 @@
 import pytest
 from fakes import FakeS3, FakeS3Vectors, FakeTable, RepeatingBedrock, tool_response
 from kai_backend.ingest import worker
-from kai_core import store
+from kai_core import normalize, store
+from kai_core.corpus import meta_for
 from kai_core.models import FlagType, RunStatus
 
 
@@ -42,11 +43,42 @@ def test_full_pipeline_builds_the_knowledge_base_and_succeeds(table, fake_s3):
 
 
 def test_every_stored_vector_carries_a_verbatim_snippet(table, fake_s3, corpus_objects):
+    """Verbatim against the document's source text: raw bytes, HTML flattened.
+
+    HTML is the one format quoted against its de-marked-up form -- the raw file
+    says ``&pound;7.99`` where every reader sees ``£7.99`` (ADR-001 §Ingestion
+    pipeline). Everything else, OCR especially, is still byte-exact.
+    """
     vectors_client = run(table, fake_s3, bedrock_returning([]))
 
     for key, vector in vectors_client.vectors.items():
         source_file = key.split("#")[0]
-        assert vector["metadata"]["snippet"] in corpus_objects[source_file]
+        expected = normalize.source_text(
+            corpus_objects[source_file], meta_for(source_file).doc_format
+        )
+        assert vector["metadata"]["snippet"] in expected
+
+
+def test_the_scanned_datasheet_is_still_quoted_byte_for_byte(table, fake_s3, corpus_objects):
+    """The HTML carve-out must not leak to OCR text.
+
+    ``repair_ocr`` rewrites "ug" to "µg"; citing that would claim the datasheet
+    printed a unit it never printed, which is the fidelity acceptance criterion
+    #3 turns on.
+    """
+    datasheet = "05_moleqlar_vitamin_b_komplex_datasheet_PDF_extract.txt"
+    vectors_client = run(table, fake_s3, bedrock_returning([]))
+
+    snippets = [
+        vector["metadata"]["snippet"]
+        for key, vector in vectors_client.vectors.items()
+        if key.startswith("05_")
+    ]
+
+    assert snippets
+    for snippet in snippets:
+        assert snippet in corpus_objects[datasheet]
+    assert any("ug" in snippet and "µg" not in snippet for snippet in snippets)
 
 
 def test_the_claims_register_is_embedded_but_never_mined_for_facts(table, fake_s3):

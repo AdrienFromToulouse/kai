@@ -55,7 +55,11 @@ In prose: the **Next.js app on Vercel** serves the chat UI and the intelligence 
 
 Runs inside the intelligence API (`POST /ingest`):
 
-1. **Normalize per format.** HTML → text (strip tags, keep attribute lists like `Suitable for Vegans: Yes`); OCR cleanup for the PDF extract (`Vitam1n`→`Vitamin`, `Methylcobalam1n`→`Methylcobalamin`, `ug`→`µg`, `taglich`→`täglich`); markdown passed through. Normalization is **for embedding quality only** — the stored `snippet` is always the *original* text, so citations remain verbatim.
+1. **Normalize per format.** HTML → text (strip tags, keep attribute lists like `Suitable for Vegans: Yes`); OCR cleanup for the PDF extract (`Vitam1n`→`Vitamin`, `Methylcobalam1n`→`Methylcobalamin`, `ug`→`µg`, `taglich`→`täglich`); markdown passed through. Normalization is **for embedding quality only** — the stored `snippet` is the *original* text, so citations remain verbatim.
+
+   **Exception: HTML.** A reader of `<div class="price">&pound;7.99</div>` sees `£7.99`, and that is what any extractor quotes — so a byte-comparison against the raw markup rejects a *correct* quotation as though it were fabricated, and the fact is silently dropped. HTML documents are therefore extracted from, chunked from, and cited against their **de-marked-up text** (tags removed, entities decoded); `line_range` is mapped back so it still points at the line in the original `.html`. This is safe precisely because the transform is **lossless** — it introduces no character the document did not contain.
+
+   **OCR text is never treated this way.** `repair_ocr` rewrites `ug`→`µg` and `Vitam1n`→`Vitamin`, so citing repaired text would claim the datasheet printed a unit it never printed — destroying exactly the µg/mg/IU fidelity that [§Acceptance criteria](#acceptance-criteria) question 3 turns on. Repairs stay embedding-only; those snippets remain byte-exact.
 2. **Chunk section-aware.** ~300–500 tokens per chunk, split on headings/blank-line sections with a small overlap. The corpus is tiny, so a chunk ≈ a document section; a single listing never straddles a product boundary.
 3. **Embed** each chunk with Titan Embed v2.
 4. **`PutVectors`** with metadata:
@@ -149,7 +153,7 @@ Second panel: the **intelligence table**, fetched from `GET /products` via a thi
 
 | Rule | Enforced by |
 | --- | --- |
-| Every chunk knows its origin | `PutVectors` metadata: `source_file`, `line_range`, verbatim `snippet` |
+| Every chunk knows its origin | `PutVectors` metadata: `source_file`, `line_range`, verbatim `snippet` (for HTML, verbatim against the de-marked-up text — see §Ingestion pipeline) |
 | Every extracted fact cites a snippet | Extraction schema requires `snippet`; verbatim-substring check rejects fabrications |
 | Conflicts never silently resolved | Deterministic conflict detector in code; agent prompt requires surfacing flags |
 | "Not found" over guessing | System prompt rule + empty-retrieval tool results say so explicitly |
@@ -195,6 +199,7 @@ Seeded issues the flags report (`GET /flags`) must auto-surface:
 - **Two AWS deployables** (AgentCore container + Lambda) sharing `kai_core` — more moving parts than a single FastAPI app, in exchange for clean REST semantics next to the managed chat runtime.
 - **S3 Vectors is in preview** — semantic-only search (no hybrid/keyword), metadata size caps; fine at 8 documents, re-verify limits before scaling.
 - **Custom stream adapter** — Strands SSE → AI SDK UI-message protocol is our code to maintain, as is the SigV4 signing in Next.js.
+- **HTML citations are checked against a derived rendering** — verifying a snippet from the H&B listing means flattening the HTML first, not grepping the file for the string. The mapping back to source line numbers is ours to maintain (stdlib `HTMLParser.getpos()`; `bs4`/`lxml` only expose per-*element* lines, which mis-attribute text that wraps across lines). One document in the corpus is affected.
 - **Nova 2 Lite < frontier models at nuanced extraction** — mitigated by strict structured-output schemas, verbatim-snippet validation, and keeping conflict/compliance logic out of the model. If eval quality (ADR-002) is insufficient, swapping `model_id` is a one-line change.
 
 ## References

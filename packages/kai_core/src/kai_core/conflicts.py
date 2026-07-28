@@ -7,6 +7,7 @@ currency, and same basis (per-capsule against per-serving is bridged through the
 product's serving size, never assumed away).
 """
 
+import re
 from decimal import Decimal
 
 from . import units
@@ -43,9 +44,45 @@ ATTRIBUTE_ALIASES: dict[str, str] = {
 }
 
 
+#: Currencies grouped into the market whose price they express.
+_MARKET_BY_CURRENCY = {"GBP": "eu_uk", "EUR": "eu_uk", "USD": "us"}
+
+_EU_UK_RE = re.compile(r"\b(eu|uk|gb|europe|european|british)\b", re.IGNORECASE)
+_US_RE = re.compile(r"\b(us|usa|united states)\b", re.IGNORECASE)
+
+
 def canonical_attribute(attribute: str) -> str:
     key = attribute.strip().casefold().replace(" ", "_").replace("-", "_")
     return ATTRIBUTE_ALIASES.get(key, key)
+
+
+def price_market(fact: Fact) -> str:
+    """Which market's price a fact states.
+
+    A price only means something next to its market: doc 01 lists "$39.00 USD"
+    and "EU / UK price: not published" one line apart, and treating both as the
+    same attribute hides the gap -- the US price makes the group look answered.
+    The currency decides it; absence markers carry no currency, so their wording
+    does.
+    """
+    currency = units.currency_of(fact.value) or units.currency_of(fact.snippet)
+    if currency in _MARKET_BY_CURRENCY:
+        return _MARKET_BY_CURRENCY[currency]
+
+    text = f"{fact.value} {fact.snippet}"
+    if _EU_UK_RE.search(text):
+        return "eu_uk"
+    if _US_RE.search(text):
+        return "us"
+    return "eu_uk"
+
+
+def group_attribute(fact: Fact) -> str:
+    """The attribute a fact is compared under. Prices are split by market."""
+    attribute = canonical_attribute(fact.attribute)
+    if attribute == "price":
+        return f"price_{price_market(fact)}"
+    return attribute
 
 
 def _serving_capsules(product: str, facts: list[Fact]) -> int:
@@ -89,12 +126,21 @@ def _aligned(
     return units.convert_basis(quantity, basis, target_basis, serving_capsules)
 
 
+def _quantity(fact: Fact, attribute: str) -> units.Quantity | None:
+    """Parse a fact's value, letting a price borrow its currency from the snippet."""
+    if attribute.startswith("price_"):
+        money = units.parse_money(fact.value, context=fact.snippet)
+        if money is not None:
+            return money
+    return units.parse_quantity(fact.value, fact.unit)
+
+
 def _numeric_conflict(
     product: str, attribute: str, group: list[Fact], serving_capsules: int
 ) -> Flag | None:
     parsed: list[tuple[Fact, units.Quantity]] = []
     for fact in group:
-        quantity = units.parse_quantity(fact.value, fact.unit)
+        quantity = _quantity(fact, attribute)
         if quantity is not None:
             parsed.append((fact, quantity))
     if len(parsed) < 2:
@@ -137,7 +183,7 @@ def _numeric_conflict(
 def _categorical_conflict(product: str, attribute: str, group: list[Fact]) -> Flag | None:
     labelled: list[tuple[Fact, str]] = []
     for fact in group:
-        if units.parse_quantity(fact.value, fact.unit) is not None:
+        if _quantity(fact, attribute) is not None:
             continue
         answer = units.normalise_boolean(fact.value)
         if answer:
@@ -163,7 +209,7 @@ def detect(facts: list[Fact]) -> tuple[list[Fact], list[Flag]]:
     """
     grouped: dict[tuple[str, str], list[Fact]] = {}
     for fact in facts:
-        grouped.setdefault((fact.product, canonical_attribute(fact.attribute)), []).append(fact)
+        grouped.setdefault((fact.product, group_attribute(fact)), []).append(fact)
 
     by_product: dict[str, list[Fact]] = {}
     for fact in facts:

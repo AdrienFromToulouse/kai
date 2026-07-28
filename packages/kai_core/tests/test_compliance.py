@@ -56,6 +56,7 @@ def test_novel_wording_falls_through_to_one_constrained_model_call():
             tool_response(
                 compliance.JUDGE_TOOL,
                 {
+                    "is_health_claim": True,
                     "authorised": False,
                     "register_citation": "significant amount condition",
                     "reason": "Wording is not in the authorised list.",
@@ -74,6 +75,41 @@ def test_novel_wording_falls_through_to_one_constrained_model_call():
     assert client.converse_calls[0]["toolConfig"]["toolChoice"] == {
         "tool": {"name": compliance.JUDGE_TOOL}
     }
+
+
+def test_a_product_attribute_is_not_judged_against_the_register():
+    """ "Made in Germany (EU). Vegan." is not a health claim, so nothing to flag.
+
+    Judging every extracted line against the register produced nine spurious
+    non-compliant flags against the live corpus -- directions, origin,
+    certifications -- because none of them match authorised wording.
+    """
+    client = FakeBedrock(
+        [
+            tool_response(
+                compliance.JUDGE_TOOL,
+                {
+                    "is_health_claim": False,
+                    "authorised": False,
+                    "reason": "States origin and diet suitability, not a health effect.",
+                },
+            )
+        ]
+    )
+
+    result = compliance.check_claim(
+        "Made in Germany (EU). Vegan.", register_text=REGISTER, client=client
+    )
+
+    assert result.verdict == Verdict.not_a_claim
+
+
+def test_a_malformed_judgement_degrades_to_unknown_rather_than_raising():
+    client = FakeBedrock([tool_response(compliance.JUDGE_TOOL, {"authorised": False})])
+
+    result = compliance.check_claim("Something novel", register_text=REGISTER, client=client)
+
+    assert result.verdict == Verdict.unknown
 
 
 def test_model_failure_degrades_to_unknown_rather_than_raising():

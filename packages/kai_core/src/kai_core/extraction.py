@@ -86,8 +86,15 @@ Rules that cannot be broken:
   capsule"/"pro Kapsel", per_serving when the document defines a serving (e.g.
   "per 2-capsule serving"), per_day for daily doses, per_pack for pack totals,
   and unspecified when the document does not say.
-- Also list every marketing/health claim the document makes about the product in
-  `claims`, each with its verbatim snippet.
+- In `claims`, list only HEALTH AND NUTRITION CLAIMS: statements that the product
+  or one of its nutrients does something to the body or to health ("supports
+  normal energy metabolism", "boosts your immune system", "contributes to normal
+  vision"). These are the statements EU/UK claims law governs.
+  Do NOT list product attributes or logistics as claims -- diet suitability
+  (vegan, gluten-free, non-GMO), origin ("Made in Germany"), certification
+  ("USP Verified", "third-party tested"), directions, pack size, format or price
+  are not health claims. When in doubt, leave it out.
+  Each claim carries its verbatim snippet.
 
 Valid product slugs: {products}
 Prefer these attribute names when they fit: {attributes}
@@ -124,10 +131,38 @@ def _tool_input(response: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def map_line_range(line_range: str, line_map: list[int] | None) -> str:
+    """Translate a range in the extracted text back to lines of the original file.
+
+    HTML is flattened before extraction, so "L3" of the flattened text is some
+    other line of the ``.html``; ``line_map`` carries that correspondence. Other
+    formats are extracted from the file itself and pass through untouched.
+    """
+    if not line_map:
+        return line_range
+    start_text, _, end_text = line_range.partition("-")
+    try:
+        start, end = int(start_text), int(end_text or start_text)
+    except ValueError:
+        return line_range
+    mapped = [line_map[i - 1] for i in (start, end) if 1 <= i <= len(line_map)]
+    if not mapped:
+        return line_range
+    return f"{min(mapped)}-{max(mapped)}"
+
+
 def extract_document(
-    source_file: str, raw_text: str, *, client: Any = None
+    source_file: str,
+    raw_text: str,
+    *,
+    client: Any = None,
+    line_map: list[int] | None = None,
 ) -> tuple[list[Fact], list[ExtractedClaim], list[RejectedRow]]:
     """Extract facts and claims from one document.
+
+    ``raw_text`` is the document's source text -- the file itself, except for HTML
+    which arrives flattened (see ``normalize.source_text``); ``line_map`` then
+    carries each flattened line back to its line in the original file.
 
     Returns accepted facts (with computed line ranges), the claims to send to the
     compliance checker, and the rows rejected for failing the verbatim check.
@@ -198,7 +233,7 @@ def extract_document(
                 source_file=source_file,
                 doc_type=meta.doc_type,
                 snippet=row.snippet,
-                line_range=line_range,
+                line_range=map_line_range(line_range, line_map),
                 confidence=row.confidence,
             )
         )

@@ -62,14 +62,17 @@ backend-reqs:  ## Stage the Lambda's third-party deps and the kai_core wheel
 	rm -rf apps/backend/vendor
 	uv build --wheel packages/kai_core -o apps/backend/vendor
 
+# SAM resolves samconfig.toml next to the template, so every sam command runs
+# from apps/backend. Build and deploy must share a directory: sam deploy picks
+# up .aws-sam/build/template.yaml relative to where it runs.
 sam-validate: ## Lint the SAM template
-	sam validate --lint -t apps/backend/template.yaml --region $(REGION)
+	cd apps/backend && sam validate --lint --region $(REGION)
 
 sam-build: backend-reqs  ## Build the Lambda bundle
-	sam build -t apps/backend/template.yaml
+	cd apps/backend && sam build
 
 clean:
-	rm -rf .aws-sam apps/backend/vendor apps/backend/requirements.txt \
+	rm -rf apps/backend/.aws-sam apps/backend/vendor apps/backend/requirements.txt \
 		apps/agent/cdk/cdk.out .pytest_cache
 
 # ----------------------------------------------------------------- deployment
@@ -92,8 +95,7 @@ deploy-agent:  ## CDK: build+push the arm64 image and deploy the AgentCore runti
 		-c env=$(ENV) --require-approval never
 
 deploy-backend: backend-reqs  ## SAM: build and deploy the intelligence API
-	sam build -t apps/backend/template.yaml
-	sam deploy --config-env $(ENV)
+	cd apps/backend && sam build && sam deploy --config-env $(ENV)
 
 deploy-frontend-caller:  ## IAM user for the Vercel server routes (needs API_ID=...)
 	@test -n "$(API_ID)" || { echo "usage: make deploy-frontend-caller API_ID=<rest-api-id>"; exit 1; }
