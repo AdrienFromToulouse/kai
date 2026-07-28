@@ -71,10 +71,28 @@ variables in the Vercel project:
 | `AGENT_RUNTIME_ARN` | `AgentRuntimeArn` output from step 3 |
 | `KAI_API_URL` | `ApiUrl` output from step 4 |
 
-**Use the `KAI_`-prefixed AWS names on Vercel.** `AWS_ACCESS_KEY_ID`,
-`AWS_SECRET_ACCESS_KEY` and `AWS_REGION` are reserved by the Vercel runtime and
-will not reach the application; `lib/config.ts` reads the prefixed names first
-and falls back to the plain ones for local development.
+**The `KAI_`-prefixed AWS names are mandatory on Vercel.** Vercel functions run
+on AWS Lambda, so the runtime has *already* set `AWS_REGION`,
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` — to
+Vercel's own infrastructure values. Those names are also reserved, so you cannot
+override them. Reading them would sign requests as somebody else's principal in
+the wrong region, so `lib/config.ts` ignores the unprefixed names entirely when
+`VERCEL` is set and fails with an explicit message instead. Outside Vercel the
+plain names still work for local development.
+
+Credentials are read as a set: the id, secret and optional session token all
+come from the same prefix. Mixing them — a `KAI_AWS_ACCESS_KEY_ID` paired with
+the runtime's `AWS_SESSION_TOKEN` — yields `The security token included in the
+request is invalid`.
+
+**Environment variables only reach a deployment built after they were added.**
+Adding or changing one requires a redeploy; the running functions do not pick it
+up.
+
+If the UI reports that products or flags could not be loaded, the Vercel
+function log now carries the diagnosis — an `[api-proxy]` line naming the target
+URL, the upstream status, the signing region and which access key was used
+(`AKIA…` is a long-lived user key, `ASIA…` a temporary one).
 
 ## Updating
 

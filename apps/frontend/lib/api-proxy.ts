@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { apiUrl, isLocalApi } from './config';
+import { accessKeyFingerprint, apiUrl, isLocalApi, region } from './config';
 import { signedFetch } from './sigv4';
 
 /**
@@ -25,12 +25,35 @@ export async function proxyToApi(
       : await signedFetch({ service: 'execute-api', method, url, headers, body: init.body });
 
     const payload = await upstream.text();
+
+    if (!upstream.ok) {
+      // Relaying the upstream body alone is useless for diagnosis: API Gateway
+      // answers every kind of failure with {"message": "Internal server error"},
+      // which is indistinguishable from a broken backend. Log what we actually
+      // asked for -- this is what shows up in the Vercel function log -- and
+      // name the request in the response.
+      console.error(
+        `[api-proxy] ${method} ${url} -> ${upstream.status} ` +
+          `(signed=${!isLocalApi}, region=${region}, key=${accessKeyFingerprint()}) ` +
+          payload.slice(0, 200),
+      );
+      return Response.json(
+        {
+          error: `intelligence API returned ${upstream.status}`,
+          url,
+          upstream: payload.slice(0, 500),
+        },
+        { status: upstream.status },
+      );
+    }
+
     return new Response(payload, {
       status: upstream.status,
       headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return Response.json({ error: message }, { status: 502 });
+    console.error(`[api-proxy] ${method} ${url} threw: ${message}`);
+    return Response.json({ error: message, url }, { status: 502 });
   }
 }
