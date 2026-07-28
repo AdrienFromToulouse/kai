@@ -8,9 +8,15 @@ import 'server-only';
  * in the Vercel dashboard. Locally the plain names work.
  */
 
+/**
+ * Values are trimmed: pasting into a dashboard picks up stray whitespace or a
+ * newline surprisingly often, and on a secret key that surfaces only as
+ * "the request signature we calculated does not match" — which reads like a
+ * signing bug rather than a typo.
+ */
 function env(...names: string[]): string | undefined {
   for (const name of names) {
-    const value = process.env[name];
+    const value = process.env[name]?.trim();
     if (value) return value;
   }
   return undefined;
@@ -56,13 +62,13 @@ interface Credentials {
  * answers with "The security token included in the request is invalid".
  */
 function credentialSet(prefix: 'KAI_' | ''): Credentials | undefined {
-  const accessKeyId = process.env[`${prefix}AWS_ACCESS_KEY_ID`];
-  const secretAccessKey = process.env[`${prefix}AWS_SECRET_ACCESS_KEY`];
+  const accessKeyId = process.env[`${prefix}AWS_ACCESS_KEY_ID`]?.trim();
+  const secretAccessKey = process.env[`${prefix}AWS_SECRET_ACCESS_KEY`]?.trim();
   if (!accessKeyId || !secretAccessKey) return undefined;
   return {
     accessKeyId,
     secretAccessKey,
-    sessionToken: process.env[`${prefix}AWS_SESSION_TOKEN`] || undefined,
+    sessionToken: process.env[`${prefix}AWS_SESSION_TOKEN`]?.trim() || undefined,
   };
 }
 
