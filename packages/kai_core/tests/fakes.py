@@ -177,14 +177,49 @@ class FakeTable:
     def batch_writer(self) -> _BatchWriter:
         return _BatchWriter(self)
 
-    def query(self, *, KeyConditionExpression: Any) -> dict[str, Any]:  # noqa: N803
+    def query(  # noqa: N803 - boto3 signature
+        self,
+        *,
+        KeyConditionExpression: Any,
+        ScanIndexForward: bool = True,
+        Limit: int | None = None,
+    ) -> dict[str, Any]:
         pk, prefix = read_condition(KeyConditionExpression)
         matches = [
             dict(item)
             for (item_pk, item_sk), item in sorted(self.items.items())
             if item_pk == pk and (prefix is None or item_sk.startswith(prefix))
         ]
+        if not ScanIndexForward:
+            matches.reverse()
+        if Limit is not None:
+            matches = matches[:Limit]
         return {"Items": matches}
+
+    def scan(  # noqa: N803 - boto3 signature
+        self, *, FilterExpression: Any = None, ProjectionExpression: str | None = None
+    ) -> dict[str, Any]:
+        matches = [
+            dict(item)
+            for _, item in sorted(self.items.items())
+            if FilterExpression is None or matches_filter(item, FilterExpression)
+        ]
+        return {"Items": matches}
+
+
+def matches_filter(item: dict[str, Any], condition: Any) -> bool:
+    """Evaluate the Attr(...).eq(...) filters the store uses in scans."""
+    expression = getattr(condition, "_values", None)
+    operator = getattr(condition, "expression_operator", "")
+    if expression is None:
+        return True
+    if operator == "AND":
+        return all(matches_filter(item, child) for child in expression)
+    attribute, value = expression[0], expression[1]
+    name = getattr(attribute, "name", None)
+    if operator == "attribute_equal" or operator == "=":
+        return item.get(name) == value
+    raise AssertionError(f"unsupported filter operator in the fake: {operator!r}")
 
 
 def read_condition(condition: Any) -> tuple[str, str | None]:

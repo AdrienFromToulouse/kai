@@ -18,6 +18,33 @@ export function IngestButton({ onComplete }: { onComplete: () => void }) {
 
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
+  // The run is stored, so a reload should show the last one rather than an
+  // empty header -- otherwise "4 facts dropped" vanishes while the facts it
+  // kept stay on screen. A run still in flight resumes polling instead of
+  // being abandoned.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch('/api/ingest');
+        if (!response.ok) return;
+        const latest = (await response.json()) as IngestRun | null;
+        if (cancelled || !latest) return;
+        setRun(latest);
+        if (latest.status === 'failed') setError(latest.error ?? 'ingest failed');
+        if (latest.status === 'queued' || latest.status === 'running') {
+          timer.current = setTimeout(() => void poll(latest.run_id), POLL_INTERVAL_MS);
+        }
+      } catch {
+        // A missing last run is not worth surfacing; the button still works.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const poll = async (runId: string) => {
     try {
       const response = await fetch(`/api/ingest/${runId}`);

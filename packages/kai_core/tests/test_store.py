@@ -265,5 +265,45 @@ def test_run_lifecycle_tracks_status_step_and_stats():
     assert done.finished_at is not None
 
 
+def test_latest_run_is_the_newest_of_several():
+    """The UI reads this after a reload, so it must be the newest, not the first."""
+    table = FakeTable()
+    for run_id in ("run-old", "run-middle", "run-new"):
+        store.create_run(run_id, table_resource=table)
+
+    latest = store.get_latest_run(table_resource=table)
+
+    assert latest is not None
+    assert latest.run_id == "run-new"
+
+
+def test_latest_run_reflects_live_status_not_the_pointer():
+    table = FakeTable()
+    store.create_run("run-1", table_resource=table)
+    store.update_run("run-1", status=RunStatus.running, step="embedding", table_resource=table)
+
+    latest = store.get_latest_run(table_resource=table)
+
+    assert (latest.status, latest.step) == (RunStatus.running, "embedding")
+
+
+def test_latest_run_is_none_before_any_ingest():
+    assert store.get_latest_run(table_resource=FakeTable()) is None
+
+
+def test_latest_run_still_found_for_a_run_written_without_a_pointer():
+    """Runs recorded before the pointer existed must not vanish from the UI."""
+    table = FakeTable()
+    store.create_run("run-legacy", table_resource=table)
+    # Drop the pointer, leaving only the run row as the older records have.
+    pointer = next(key for key in table.items if key[0] == "RUNS")
+    del table.items[pointer]
+
+    latest = store.get_latest_run(table_resource=table)
+
+    assert latest is not None
+    assert latest.run_id == "run-legacy"
+
+
 def test_missing_run_returns_none():
     assert store.get_run("nope", table_resource=FakeTable()) is None

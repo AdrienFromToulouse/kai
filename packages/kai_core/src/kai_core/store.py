@@ -6,6 +6,7 @@ Single table, keys ``pk``/``sk``:
     flag  FLAGS              {product|-}#{flag_type}#{attribute}
     run   RUN#{run_id}       META
     rej   RUN#{run_id}       REJECT#{nnn}
+    idx   RUNS                 {started_at}#{run_id}
 
 The fact key is wide because one document states the same attribute several
 times and means something different each time: doc 01 gives vitamin D3 as
@@ -25,7 +26,7 @@ from decimal import Decimal
 from typing import Any
 
 import boto3
-from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.conditions import Attr, Key
 
 from . import config
 from .corpus import PRODUCTS
@@ -173,7 +174,56 @@ def clear_intelligence(*, table_resource: Any = None) -> int:
 def create_run(run_id: str, *, table_resource: Any = None) -> IngestRun:
     run = IngestRun(run_id=run_id, status=RunStatus.queued, started_at=_now())
     _put_run(run, table_resource=table_resource)
+
+    # Each run owns its partition, so runs cannot be ordered without scanning
+    # the table. This pointer puts them all in one partition keyed by start
+    # time -- ISO-8601 sorts lexicographically -- so "the latest run" is a
+    # one-item query.
+    target = table_resource or table()
+    target.put_item(
+        Item={
+            "pk": "RUNS",
+            "sk": f"{run.started_at}#{run_id}",
+            "entity": "run_index",
+            "run_id": run_id,
+        }
+    )
     return run
+
+
+def get_latest_run(*, table_resource: Any = None) -> IngestRun | None:
+    """The most recent run, or None if the corpus has never been ingested."""
+    target = table_resource or table()
+    response = target.query(
+        KeyConditionExpression=Key("pk").eq("RUNS"),
+        ScanIndexForward=False,
+        Limit=1,
+    )
+    items = response.get("Items", [])
+    if items:
+        # Read the run itself rather than trusting the pointer, so the status
+        # reflects a run still in progress.
+        return get_run(items[0]["run_id"], table_resource=target)
+
+    return _latest_run_without_pointer(target)
+
+
+def _latest_run_without_pointer(target: Any) -> IngestRun | None:
+    """Fallback for runs recorded before pointers existed.
+
+    Without this the UI would show no summary until the next ingest, which
+    looks like a broken feature. Every new run writes a pointer, so this stops
+    being reachable once the older runs age out and can then be deleted.
+    """
+    response = target.scan(
+        FilterExpression=Attr("entity").eq("ingest_run"),
+        ProjectionExpression="run_id, started_at",
+    )
+    runs = [item for item in response.get("Items", []) if item.get("started_at")]
+    if not runs:
+        return None
+    newest = max(runs, key=lambda item: str(item["started_at"]))
+    return get_run(str(newest["run_id"]), table_resource=target)
 
 
 def update_run(

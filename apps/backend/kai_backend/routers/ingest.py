@@ -65,6 +65,19 @@ class IngestRunDetail(IngestRun):
     rejections: list[Rejection] = []
 
 
+@router.get("/ingest", response_model=IngestRunDetail | None)
+def get_latest_ingest_run() -> IngestRunDetail | None:
+    """The most recent run, so the UI can show its summary after a reload.
+
+    Returns null rather than 404 when nothing has been ingested: an empty table
+    is a normal state, not an error.
+    """
+    run = store.get_latest_run()
+    if run is None:
+        return None
+    return IngestRunDetail(**run.model_dump(), rejections=store.get_rejections(run.run_id))
+
+
 @router.get("/ingest/{run_id}", response_model=IngestRunDetail)
 def get_ingest_run(run_id: str) -> IngestRunDetail:
     run = store.get_run(run_id)

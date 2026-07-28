@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from kai_backend.app import app
 from kai_backend.routers import ingest as ingest_router
 from kai_core import store
-from kai_core.models import Basis, Fact, Flag, FlagSource, FlagType
+from kai_core.models import Basis, Fact, Flag, FlagSource, FlagType, Rejection
 
 
 @pytest.fixture
@@ -154,3 +154,37 @@ def test_ingest_returns_202_with_a_pollable_run_id(
 
 def test_polling_an_unknown_run_is_a_404(client: TestClient):
     assert client.get("/ingest/does-not-exist").status_code == 404
+
+
+def test_latest_run_is_served_with_its_rejections(
+    client: TestClient, table: FakeTable, monkeypatch
+):
+    """This is what the UI reads on load, so the summary survives a reload."""
+    monkeypatch.setattr(ingest_router, "run_ingest", lambda _run_id: None)
+    first = client.post("/ingest").json()["run_id"]
+    latest = client.post("/ingest").json()["run_id"]
+    store.put_rejections(
+        latest,
+        [
+            Rejection(
+                kind="fact",
+                reason="snippet is not a verbatim substring of the source",
+                source_file="07_supplement_comparison_review_UNDATED.txt",
+                snippet="DHA 320 mg per serving",
+            )
+        ],
+        table_resource=table,
+    )
+
+    body = client.get("/ingest").json()
+
+    assert body["run_id"] == latest, "must be the newest run, not the first"
+    assert body["run_id"] != first
+    assert [r["snippet"] for r in body["rejections"]] == ["DHA 320 mg per serving"]
+
+
+def test_latest_run_is_null_before_any_ingest(client: TestClient, table: FakeTable):
+    response = client.get("/ingest")
+
+    assert response.status_code == 200
+    assert response.json() is None
