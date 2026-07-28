@@ -94,6 +94,20 @@ function log now carries the diagnosis — an `[api-proxy]` line naming the targ
 URL, the upstream status, the signing region and which access key was used
 (`AKIA…` is a long-lived user key, `ASIA…` a temporary one).
 
+**A bare 500 with no Lambda invocation means caller-credentials invocation.**
+SAM defaults `Auth.InvokeRole` to `CALLER_CREDENTIALS`, which makes API Gateway
+invoke the function *as the caller*, so every client would need
+`lambda:InvokeFunction` in addition to `execute-api:Invoke`. A least-privilege
+caller then gets `{"message": "Internal server error"}` and the function is
+never reached — which looks exactly like a broken backend, and survives every
+credential and IAM check because `execute-api:Invoke` really is allowed.
+`apps/backend/template.yaml` sets `InvokeRole: NONE` to avoid this; verify with:
+
+```bash
+aws apigateway get-integration --rest-api-id <api-id> --resource-id <proxy-id> \
+  --http-method ANY --query 'credentials'   # must be None
+```
+
 ## Updating
 
 - **Agent code or prompt** — `make deploy-agent`. CDK rebuilds the image,

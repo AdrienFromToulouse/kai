@@ -41,6 +41,14 @@ Resources:
       Auth:
         # Only signed callers (the Vercel server routes) may reach the API.
         DefaultAuthorizer: AWS_IAM
+        # SAM defaults InvokeRole to CALLER_CREDENTIALS, which sets the
+        # integration credentials to arn:aws:iam::*:user/* -- API Gateway then
+        # invokes the function *as the caller*, so every client needs
+        # lambda:InvokeFunction on top of execute-api:Invoke. A caller with only
+        # the latter gets a bare 500 and the function is never invoked, which is
+        # indistinguishable from a broken backend. NONE restores the normal
+        # path: API Gateway uses the resource permission SAM already creates.
+        InvokeRole: NONE
       TracingEnabled: true
 
   KaiBackendFunction:
