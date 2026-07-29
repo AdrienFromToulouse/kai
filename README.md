@@ -84,15 +84,10 @@ flowchart LR
 Each tool returns JSON and never raises: an error object lets the model say what
 broke, and an empty result is what makes "not found in the sources" answerable.
 
-**At 10,000 documents** the ingest run breaks first: it is one sequential pass in
-a single Lambda invocation (a Bedrock extraction call per document, the whole
-document in one prompt, then a full `clear_intelligence` and rewrite), so it
-blows the 15-minute ceiling long before the vector index or the table feels the
-size. I would fan the per-document work out over a queue (SQS + a worker Lambda,
-one message per document), key each document by a content hash so a run only
-touches what changed, extract per chunk instead of per document, and make the
-persist step an upsert-and-sweep rather than a truncate, so a partial run
-degrades into stale rows rather than an empty table.
+**At 10,000 documents** the ingest as it is would not be a good architecture.
+Ingest jobs would go through a queue and workers would consume this queue.
+Lambda has a 15mins limit, can be moved to a cluster if this limit is reached at
+some point if documents gets bigger.
 
 ## How provenance is enforced
 
