@@ -85,9 +85,9 @@ Each tool returns JSON and never raises: an error object lets the model say what
 broke, and an empty result is what makes "not found in the sources" answerable.
 
 **At 10,000 documents** the ingest as it is would not be a good architecture.
-Ingest jobs would go through a queue and workers would consume this queue.
-Lambda has a 15mins limit, can be moved to a cluster if this limit is reached at
-some point if documents gets bigger.
+Ingest jobs should rather go through a queue and workers would consume this
+queue (parallel processing). Lambda has a 15mins limit, can be moved to a
+cluster if this limit is reached at some point if documents gets bigger.
 
 ## How provenance is enforced
 
